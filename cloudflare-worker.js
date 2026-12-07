@@ -344,7 +344,7 @@ export default {
       const claims = await verifyFirebaseToken(idToken, env.FIREBASE_PROJECT_ID);
       const needsVerifiedEmail = url.pathname === '/api/checkout' || url.pathname === '/api/create' ||
         (url.pathname.startsWith('/api/teams') && request.method === 'POST');
-      if (needsVerifiedEmail && claims.email_verified !== true) {
+      if (needsVerifiedEmail && claims.email_verified !== true && !isOwner(claims, env)) {
         return jsonResponse({ error: 'Verifica o teu email antes de usar pagamentos ou equipas.' }, 403, allowedOrigin);
       }
 
