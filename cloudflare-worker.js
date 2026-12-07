@@ -262,31 +262,43 @@ async function handleTeams(request, path, claims, env, origin) {
     if (!team || team.owner_uid !== claims.sub) return jsonResponse({ error: 'Equipa não encontrada ou sem permissões.' }, 404, origin);
     const data = await request.json();
     const email = normalizedEmail(data.email);
+    if (!email) return jsonResponse({ error: 'Introduz um endereço de email válido.' }, 400, origin);
     if (email === String(claims.email || '').toLowerCase()) return jsonResponse({ error: 'Já és membro proprietário desta equipa.' }, 400, origin);
-    const duplicate = await env.DB.prepare(`SELECT 1 AS found FROM team_members WHERE team_id=?1 AND email=?2
-      UNION ALL SELECT 1 AS found FROM team_invites WHERE team_id=?1 AND email=?2 AND joined_at IS NULL AND expires_at>?3 LIMIT 1`)
-      .bind(teamId, email, Date.now()).first();
-    if (duplicate) return jsonResponse({ error: 'Este endereço já pertence à equipa ou tem um convite pendente.' }, 409, origin);
-    const counts = await env.DB.prepare(`SELECT
-      (SELECT COUNT(*) FROM team_members WHERE team_id=?1) AS members,
-      (SELECT COUNT(*) FROM team_invites WHERE team_id=?1 AND joined_at IS NULL AND expires_at>?2) AS invites`).bind(teamId, Date.now()).first();
-    if (Number(counts.members || 0) + Number(counts.invites || 0) >= Number(team.seat_limit)) {
-      return jsonResponse({ error: 'A equipa atingiu o limite de lugares do plano.' }, 403, origin);
-    }
+    const member = await env.DB.prepare('SELECT 1 AS found FROM team_members WHERE team_id=?1 AND email=?2 LIMIT 1')
+      .bind(teamId, email).first();
+    if (member) return jsonResponse({ error: 'Este endereço já pertence à equipa.' }, 409, origin);
+    const pending = await env.DB.prepare(`SELECT id FROM team_invites
+      WHERE team_id=?1 AND email=?2 AND joined_at IS NULL ORDER BY created_at DESC LIMIT 1`)
+      .bind(teamId, email).first();
     const token = randomToken();
     const digest = await tokenHash(token);
-    const inviteId = crypto.randomUUID();
-    const expires = Date.now() + 7 * 24 * 60 * 60 * 1000;
-    const inviteInsert = await env.DB.prepare(`INSERT INTO team_invites (id, team_id, email, token_hash, expires_at, created_at)
-      SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE
-        (SELECT COUNT(*) FROM team_members WHERE team_id=?2) +
-        (SELECT COUNT(*) FROM team_invites WHERE team_id=?2 AND joined_at IS NULL AND expires_at>?6) <
-        (SELECT seat_limit FROM teams WHERE id=?2)`)
-      .bind(inviteId, teamId, email, digest, expires, Date.now()).run();
-    if (!inviteInsert.meta?.changes) return jsonResponse({ error: 'A equipa atingiu o limite de lugares do plano.' }, 403, origin);
+    const now = Date.now();
+    const expires = now + 7 * 24 * 60 * 60 * 1000;
+    let regenerated = false;
+    if (pending) {
+      const rotated = await env.DB.prepare('UPDATE team_invites SET token_hash=?2, expires_at=?3, created_at=?4 WHERE id=?1')
+        .bind(pending.id, digest, expires, now).run();
+      if (!rotated.meta?.changes) return jsonResponse({ error: 'Não foi possível regenerar o convite. Tenta novamente.' }, 500, origin);
+      regenerated = true;
+    } else {
+      const counts = await env.DB.prepare(`SELECT
+        (SELECT COUNT(*) FROM team_members WHERE team_id=?1) AS members,
+        (SELECT COUNT(*) FROM team_invites WHERE team_id=?1 AND joined_at IS NULL AND expires_at>?2) AS invites`).bind(teamId, now).first();
+      if (Number(counts.members || 0) + Number(counts.invites || 0) >= Number(team.seat_limit)) {
+        return jsonResponse({ error: 'A equipa atingiu o limite de lugares do plano.' }, 403, origin);
+      }
+      const inviteId = crypto.randomUUID();
+      const inviteInsert = await env.DB.prepare(`INSERT INTO team_invites (id, team_id, email, token_hash, expires_at, created_at)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE
+          (SELECT COUNT(*) FROM team_members WHERE team_id=?2) +
+          (SELECT COUNT(*) FROM team_invites WHERE team_id=?2 AND joined_at IS NULL AND expires_at>?6) <
+          (SELECT seat_limit FROM teams WHERE id=?2)`)
+        .bind(inviteId, teamId, email, digest, expires, now).run();
+      if (!inviteInsert.meta?.changes) return jsonResponse({ error: 'A equipa atingiu o limite de lugares do plano.' }, 403, origin);
+    }
     const inviteUrl = new URL('team.html', env.APP_BASE_URL || 'https://devilwolfpt.github.io/Account-Services/');
     inviteUrl.searchParams.set('invite', token);
-    return jsonResponse({ email, inviteUrl: inviteUrl.toString(), expiresAt: expires }, 201, origin);
+    return jsonResponse({ email, inviteUrl: inviteUrl.toString(), expiresAt: expires, createdAt: now, regenerated }, regenerated ? 200 : 201, origin);
   }
   const joinMatch = path.match(/^\/api\/teams\/join$/);
   if (joinMatch && method === 'POST') {
