@@ -143,12 +143,25 @@ async function getEntitlement(uid, env) {
   requireDatabase(env);
   const row = await env.DB.prepare('SELECT plan, status, source, expires_at FROM entitlements WHERE user_id = ?1').bind(uid).first();
   const active = row && row.status === 'active' && (!row.expires_at || row.expires_at > Date.now());
+  if (active) {
+    return {
+      plan: row.plan,
+      status: 'active',
+      source: row.source,
+      teamLimit: Number(env.PREMIUM_TEAM_LIMIT || 1),
+      teamSeats: Number(env.PREMIUM_TEAM_SEATS || 5)
+    };
+  }
+  const membership = await env.DB.prepare('SELECT 1 AS found FROM team_members WHERE user_id=?1 LIMIT 1').bind(uid).first();
+  if (membership) {
+    return { plan: 'premium', status: 'active', source: 'team', teamLimit: 0, teamSeats: 0 };
+  }
   return {
-    plan: active ? row.plan : 'free',
-    status: active ? 'active' : 'inactive',
-    source: active ? row.source : null,
-    teamLimit: active ? Number(env.PREMIUM_TEAM_LIMIT || 1) : Number(env.FREE_TEAM_LIMIT || 0),
-    teamSeats: active ? Number(env.PREMIUM_TEAM_SEATS || 5) : Number(env.FREE_TEAM_SEATS || 1)
+    plan: 'free',
+    status: 'inactive',
+    source: null,
+    teamLimit: Number(env.FREE_TEAM_LIMIT || 0),
+    teamSeats: Number(env.FREE_TEAM_SEATS || 1)
   };
 }
 
@@ -238,6 +251,7 @@ async function handleTeams(request, path, claims, env, origin) {
   }
   if (path === '/api/teams' && method === 'POST') {
     if (entitlement.plan !== 'premium') return jsonResponse({ error: 'A criação de equipas requer o plano Premium.' }, 403, origin);
+    if (entitlement.source === 'team') return jsonResponse({ error: 'A gestão de equipas é feita pela pessoa proprietária do plano.' }, 403, origin);
     const data = await request.json();
     const name = String(data.name || '').trim().slice(0, 80);
     if (name.length < 2) return jsonResponse({ error: 'O nome da equipa deve ter pelo menos 2 caracteres.' }, 400, origin);
