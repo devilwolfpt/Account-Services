@@ -1,0 +1,32 @@
+name = "account-services-mail-admin"
+main = "cloudflare-worker.js"
+compatibility_date = "2026-12-07"
+
+[vars]
+FIREBASE_PROJECT_ID = "account-services-3e9da"
+ADMIN_EMAIL = "devilwolf.dev@nai.com"
+OWNER_UID = "ii9ZONB035PIVwQb8mJNEfAXVjT2"
+ALLOWED_ORIGIN = "https://devilwolfpt.github.io,http://localhost:5500"
+APP_BASE_URL = "https://devilwolfpt.github.io/Account-Services/"
+STRIPE_PAYMENT_LINK_URL = "https://buy.stripe.com/test_eVqcN45bw2Gb7k0gPw6oo00"
+STRIPE_PAYMENT_LINK_ID = "plink_1Uj0rXCqvX5ngqqsHsDQt9tL"
+STRIPE_REQUIRE_LIVE_PAYMENT = "true"
+STRIPE_EXPECTED_CURRENCY = "eur"
+STRIPE_EXPECTED_AMOUNT_CENTS = "1000"
+PREMIUM_TEAM_LIMIT = "1"
+PREMIUM_TEAM_SEATS = "5"
+FREE_TEAM_LIMIT = "0"
+FREE_TEAM_SEATS = "1"
+ZOHO_ALLOWED_DOMAIN = "nai.com"
+ZOHO_ACCOUNTS_BASE = "https://accounts.zoho.eu"
+ZOHO_MAIL_API_BASE = "https://mail.zoho.eu"
+# Lista de domínios em zonas controladas pela conta Cloudflare, separados por vírgula.
+CLOUDFLARE_ALLOWED_DOMAINS = "nai.com"
+# JSON: {"nai.com":"ZONE_ID"}
+CLOUDFLARE_ZONE_MAP = "{}"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "account-services-billing"
+database_id = "603bbadf-0b94-4c25-bd20-b92bf25e97e3"
+migrations_dir = "migrations"

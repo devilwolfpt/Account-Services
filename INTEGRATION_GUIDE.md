@@ -1,172 +1,34 @@
-# 🚀 Guia de Integração Oficial — Account Services SSO
+# Firebase Auth, Stripe e equipas
 
-Bem-vindo ao ecossistema de autenticação e identidade **Account Services**! Este documento foi concebido para orientar tanto **Desenvolvedores Humanos** como **Modelos de Inteligência Artificial (IAs)** a implementar o serviço de login seguro, rápido e completo (incluindo dados de perfil e dados bancários/financeiros) em qualquer website, aplicação web ou sistema externo.
+## O que está implementado
 
----
+- Registo e login por email/palavra-passe passam a usar Firebase Authentication. Google e Microsoft só iniciam sessão depois de trocarem a credencial por uma sessão Firebase; os atalhos de demonstração foram removidos.
+- O dashboard só aparece quando `onAuthStateChanged` confirma o utilizador Firebase e o UID coincide com o da sessão de apresentação no browser. Essa sessão local nunca dá permissões ao Worker.
+- O perfil fica em `nai_profiles/{uid}`. `firestore.rules` nega acesso aos documentos antigos `nai_accounts` e rejeita campos de plano, owner, premium e palavra-passe.
+- O Cloudflare Worker verifica a assinatura, emissor, projeto e validade do ID token Firebase. O owner é identificado exclusivamente pelo UID configurado no Worker.
+- O plano e os limites das equipas residem em Cloudflare D1. A criação de equipas, convites e aceitação de convites consulta os limites no servidor; o email do convidado tem de estar verificado e corresponder ao convite.
+- O Stripe só ativa o entitlement depois de um webhook assinado, pagamento confirmado, Payment Link, montante, moeda e modo live corretos. O URL de teste que estava no projeto é recusado pelo endpoint de checkout e os eventos `livemode=false` são ignorados.
 
-## 🤖 PROMPT PARA IA (Copiar e Colar em Qualquer IA)
+## Configuração necessária antes de publicar
 
-> **Instruções para o Programador:** Copie e cole todo o bloco abaixo para qualquer IA (ChatGPT, Claude, Gemini, Copilot, Cursor, etc.) quando quiser que ela integre o Account Services no seu projeto:
+1. Em Firebase Console → Authentication → Sign-in method, ativa **Email/Password**. Ativa também Google/Microsoft apenas se esses fornecedores estiverem configurados. Define os domínios autorizados para o alojamento.
+2. Cria ou migra as contas em Firebase Authentication. As contas antigas guardadas em `nai_accounts` não são contas Firebase Auth; por segurança deixaram de iniciar sessão com o hash guardado no browser/Firestore. Migra-as com um processo administrativo validado ou pede aos utilizadores que criem/recuperem uma conta Firebase. Não reabras as regras antigas para contornar isto.
+3. Cria a conta owner `devilwolf.dev@nai.com` em Firebase Auth, verifica o email, e copia o **UID** para `OWNER_UID` em `wrangler.toml`. A verificação de email não torna ninguém owner.
+4. Publica as regras com `firebase deploy --only firestore:rules` (depois de configurar o projeto Firebase CLI).
+5. Instala Wrangler e autentica: `npm install --global wrangler` e `wrangler login`.
+6. Cria a base D1 e aplica a migração: `wrangler d1 create account-services-billing`; copia o ID para `wrangler.toml` e executa `wrangler d1 migrations apply account-services-billing --remote`.
+7. Cria no Stripe um **Payment Link live** com preço único de €10,00, moeda EUR. Atualiza `STRIPE_PAYMENT_LINK_URL` e `STRIPE_PAYMENT_LINK_ID` em `wrangler.toml`. A ativação atual representa Premium vitalício por uma compra única; para uma subscrição recorrente é necessário alterar a política de entitlement e tratar eventos de renovação/cancelamento.
+8. No Stripe live, cria um webhook para `https://<worker>/api/stripe/webhook` que inclua `checkout.session.completed` e `checkout.session.async_payment_succeeded`. Guarda o signing secret: `wrangler secret put STRIPE_WEBHOOK_SECRET`. Não uses o endpoint de teste para conceder Premium real.
+9. Define o preço esperado em cêntimos/moeda em `STRIPE_EXPECTED_AMOUNT_CENTS` e `STRIPE_EXPECTED_CURRENCY`. O checkout só devolve URL quando o link já não é de teste.
+10. Configura `ALLOWED_ORIGIN`, `APP_BASE_URL`, `FIREBASE_PROJECT_ID`, `OWNER_UID`, limites de equipas e o ID D1 em `wrangler.toml`; publica com `wrangler deploy`.
+11. Copia a origem publicada do Worker (sem `/api/...`) para `ACCOUNT_API_BASE` em `intro/assets/dashboard.js` e `ACCOUNT_SERVICES_API_BASE` em `team.html`. Por exemplo, `https://account-services-mail-admin.<conta>.workers.dev`.
 
-```markdown
-Age como um Desenvolvedor Web Sénior especialista em OAuth, SSO e Segurança Frontend.
-Preciso que integres o sistema de login único "Account Services" (da rede Nai Identity) nesta aplicação web.
+## Domínio de email e equipas
 
-### 📌 Sobre o Account Services
-O Account Services é um fornecedor de identidade SSO moderno com domínio exclusivo de e-mail (@nai.com), suporte a login via Popup (estilo Google/Nai Sign-In) e fluxo de consentimento granular com permissões (scopes) de Perfil e Dados Bancários/Financeiros.
+A página `team.html` inicia o checkout autenticado, lista o plano e disponibiliza criação de equipa/convites. Um pagamento por si só não prova que o comprador controla um domínio nem cria caixas de correio. A integração de email do projeto continua a ser administrativa: Zoho pode criar caixas apenas dentro da organização/domínio e quota do plano que tiveres; Cloudflare Email Routing encaminha mensagens e não cria uma caixa com armazenamento nem envio. Antes de vender domínio/email como funcionalidade automática, é necessário validar DNS/ownership e associar o domínio pago a um fornecedor com capacidade e quota contratadas.
 
-### 📦 Biblioteca Oficial
-A biblioteca cliente encontra-se disponível no ficheiro:
-`sso-client.js` (ou hospedada em `https://devilwolfpt.github.io/Account-Services/sso-client.js`)
+## Limites e migração de dados
 
-### 🛠️ Modos de Integração Requeridos
+O Payment Link atual e o respetivo ID são de teste: `createCheckout` bloqueia esse URL e o webhook ignora eventos de teste. Até criares um link live e configurares secrets reais, ninguém consegue ativar Premium pelo checkout. As definições no código não substituem a configuração no Firebase, Stripe, Cloudflare ou Zoho.
 
-1. **Para Aplicações Padrão (Fóruns, Redes Sociais, Lojas, Blogs):**
-   - Scopes solicitados: `['profile', 'email']`
-   - O utilizador autoriza e partilha o seu Nome, Foto e E-mail oficial `@nai.com`.
-
-2. **Para Aplicações Financeiras (Gestão de Dinheiro, FinTech, Carteiras):**
-   - Scopes solicitados: `['profile', 'email', 'banking']`
-   - Se a conta do utilizador ainda não tiver dados bancários cadastrados, o pop-up do Account Services solicita automaticamente o IBAN, Banco e Saldo em tempo real antes de concluir o login.
-   - Após autorização, o callback `onLogin(user)` disponibiliza o objeto `user.banking` com `{ hasBanking: true, bankName, iban, balance, currency }`.
-
-### 💻 Código de Exemplo que deves implementar:
-
-```html
-<!-- 1. Importar a Biblioteca Cliente -->
-<script src="sso-client.js"></script>
-
-<!-- 2. Botão de Login na Interface -->
-<button id="btnLogin" class="btn-sso">Entrar com Account Services</button>
-
-<!-- 3. Inicialização e Captura de Sessão -->
-<script>
-  AccountServicesSSO.init({
-    appName: 'O Meu Projeto',                       // Nome da tua app apresentado no popup
-    appLogo: 'https://meusite.com/assets/logo.png', // Opcional
-    scopes: ['profile', 'email'],                    // Usa ['profile', 'email', 'banking'] para apps de finanças
-    mode: 'popup',                                  // 'popup' (janela flutuante centralizada) ou 'redirect'
-    onLogin: function(user) {
-      console.log('✅ Utilizador autenticado com sucesso:', user);
-      console.log('Nome:', user.name);
-      console.log('E-mail oficial:', user.email);
-
-      // Se for uma app financeira com scope 'banking':
-      if (user.banking && user.banking.hasBanking) {
-        console.log('💳 Banco:', user.banking.bankName);
-        console.log('IBAN:', user.banking.iban);
-        console.log('Saldo:', user.banking.balance, user.banking.currency);
-      }
-
-      // Atualiza a tua UI (exibe perfil, saldo, etc.)
-    },
-    onLogout: function() {
-      console.log('ℹ️ Sessão terminada.');
-    }
-  });
-
-  document.getElementById('btnLogin').addEventListener('click', function() {
-    // Podes chamar login normal ou especificar scopes na chamada:
-    AccountServicesSSO.login({
-      scopes: ['profile', 'email', 'banking'] // caso seja uma ação que exija dados financeiros
-    });
-  });
-</script>
-```
-
-Por favor analisa a estrutura do meu projeto e aplica a integração com base no exemplo acima, garantindo validação de sessão ativa na inicialização (`AccountServicesSSO.isLoggedIn()`) e tratamento limpo de logout.
-```
-
----
-
-## 👨‍💻 Guia Passo a Passo para Desenvolvedores Humanos
-
-### 1. Incluir a Biblioteca no HTML
-Adicione a tag `<script>` na sua página antes do código da aplicação:
-```html
-<script src="sso-client.js"></script>
-```
-*(Se estiver em domínios diferentes, a biblioteca resolve automaticamente a origem do Account Services ou pode passar `ssoOrigin: 'https://seu-servidor/auth.html'` no `init`).*
-
----
-
-### 2. Inicializar o Serviço no JavaScript
-Chame `AccountServicesSSO.init(options)` no carregamento da página:
-
-```javascript
-AccountServicesSSO.init({
-  appName: 'Gestor Financeiro Pro',
-  clientId: 'minha_app_financeira',
-  scopes: ['profile', 'email', 'banking'],
-  mode: 'popup', // 'popup' é recomendado para experiência nativa idêntica ao Google
-  onLogin: function(user) {
-    atualizarInterfaceComUtilizador(user);
-  },
-  onLogout: function() {
-    voltarAoEcraDeLogin();
-  }
-});
-```
-
----
-
-### 3. Disparar o Início de Sessão
-Ligue a função `AccountServicesSSO.login()` a qualquer botão ou evento:
-```javascript
-// Login padrão:
-AccountServicesSSO.login();
-
-// Ou especificando scopes no momento do clique:
-AccountServicesSSO.login({
-  scopes: ['profile', 'email', 'banking']
-});
-```
-
----
-
-### 4. Estrutura do Objeto `user` Recebido
-
-```json
-{
-  "name": "João Silva",
-  "firstName": "João",
-  "lastName": "Silva",
-  "email": "joaosilva@nai.com",
-  "birthDate": "1998-05-12",
-  "gender": "M",
-  "picture": null,
-  "provider": "nai",
-  "scopes": ["profile", "email", "banking"],
-  "banking": {
-    "hasBanking": true,
-    "bankName": "Caixa Geral de Depósitos",
-    "iban": "PT50 0035 0123 4567 8901 2345 6",
-    "balance": 2450.00,
-    "currency": "EUR"
-  },
-  "exp": 1792345678000
-}
-```
-
----
-
-### 5. Métodos Úteis da Biblioteca
-
-| Método | Descrição |
-|---|---|
-| `AccountServicesSSO.init(options)` | Inicializa o cliente SSO, verifica token no URL e escuta mensagens do popup. |
-| `AccountServicesSSO.login(customOpts)` | Abre o popup (ou redireciona) para o ecrã de autorização. |
-| `AccountServicesSSO.logout(redirectToLogin)` | Termina a sessão na aplicação local. |
-| `AccountServicesSSO.getUser()` | Retorna o utilizador atualmente autenticado ou `null`. |
-| `AccountServicesSSO.isLoggedIn()` | Retorna `true` se existir uma sessão válida. |
-| `AccountServicesSSO.hasBankingAccess()` | Retorna `true` se o utilizador concedeu acesso aos dados bancários. |
-| `AccountServicesSSO.getBankingData()` | Retorna `{ bankName, iban, balance, currency }` ou `null`. |
-| `AccountServicesSSO.renderButton(target, opts)` | Desenha um botão oficial estilizado num elemento HTML. |
-
----
-
-### 6. Como Funciona a Gestão no Dashboard do Utilizador
-Sempre que uma aplicação externa é autorizada pelo utilizador:
-1. Fica registada na conta da base de dados e surge na **TAB Segurança (Aplicações Associadas)** (`intro/security.html`).
-2. O utilizador pode **gerir permissões individuais** (ligar/desligar permissão de perfil, e-mail, saldo ou transações) ou **remover o acesso da app** com um clique.
-3. Na **TAB Carteira e Subscrições** (`intro/payments-and-subscriptions.html`), o utilizador vê o saldo em tempo real, cartão Nai Pay, transações e subscrições ativas.
+O código antigo guardava contas locais e hashes `SHA-256` no Firestore. Esses hashes não são aceites como credenciais pelo Firebase Auth. A implementação não os importa automaticamente, pois isso exigiria acesso administrativo e validar o formato/hash de todas as contas. Não partilhes chaves de serviço no browser nem no repositório. A palavra-passe que foi partilhada nesta conversa deve ser rodada e não reutilizada.

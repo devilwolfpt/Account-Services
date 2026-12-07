@@ -14,9 +14,80 @@
   <script src="https://alcdn.msauth.net/browser/2.38.3/js/msal-browser.min.js" async defer></script>
   <!-- Google Firebase SDK (Cloud Firestore & Analytics - Gratuito e Seguro) -->
   <script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-analytics-compat.js"></script>
-  <link rel="stylesheet" href="style.css?v=3.0">
+  <link rel="stylesheet" href="style.css?v=3.1">
+    <!-- Auto-detetar pedido de registo/criar conta antes de qualquer render -->
+  <script>
+    window._selectedAccountType = 'personal';
+    window.setAccountType = function(type) {
+      window._selectedAccountType = type === 'business' ? 'business' : 'personal';
+      try {
+        var btnP = document.getElementById('btnTypePersonalSlider');
+        var btnB = document.getElementById('btnTypeBusinessSlider');
+        var compBox = document.getElementById('sliderBoxCompany');
+        if (type === 'business') {
+          if (btnP) {
+            btnP.classList.remove('active');
+            btnP.style.background = 'transparent';
+            btnP.style.color = '#64748b';
+            btnP.style.boxShadow = 'none';
+          }
+          if (btnB) {
+            btnB.classList.add('active');
+            btnB.style.background = '#ffffff';
+            btnB.style.color = '#0b57d0';
+            btnB.style.boxShadow = '0 1px 3px rgba(0,0,0,0.08)';
+          }
+          if (compBox) compBox.style.display = 'flex';
+        } else {
+          if (btnB) {
+            btnB.classList.remove('active');
+            btnB.style.background = 'transparent';
+            btnB.style.color = '#64748b';
+            btnB.style.boxShadow = 'none';
+          }
+          if (btnP) {
+            btnP.classList.add('active');
+            btnP.style.background = '#ffffff';
+            btnP.style.color = '#0b57d0';
+            btnP.style.boxShadow = '0 1px 3px rgba(0,0,0,0.08)';
+          }
+          if (compBox) compBox.style.display = 'none';
+        }
+      } catch(e) {}
+    };
+
+    (function() {
+      try {
+        var p = new URLSearchParams(window.location.search);
+        var act = (p.get('action') || p.get('mode') || p.get('prompt') || '').toLowerCase();
+        var accType = (p.get('account_type') || '').toLowerCase();
+        if (accType === 'business' || accType === 'empresarial') {
+          window._selectedAccountType = 'business';
+        }
+        if (act === 'register' || act === 'create' || act === 'signup' || p.has('register')) {
+          window.__START_IN_REGISTER = true;
+          var s = document.createElement('style');
+          s.id = 'force-register-css';
+          s.textContent = '#ssoAuthScreen { display: none !important; } #interactiveDisplay { display: flex !important; }';
+          document.head.appendChild(s);
+          document.addEventListener('DOMContentLoaded', function() {
+            var card = document.getElementById('authCard');
+            if (card) card.classList.add('right-panel-active');
+            var sso = document.getElementById('ssoAuthScreen');
+            if (sso) sso.style.setProperty('display', 'none', 'important');
+            var disp = document.getElementById('interactiveDisplay');
+            if (disp) disp.style.setProperty('display', 'flex', 'important');
+            if (window._selectedAccountType === 'business') {
+              window.setAccountType('business');
+            }
+          });
+        }
+      } catch(e) {}
+    })();
+  </script>
 </head>
 <body class="mode-user-production">
 
@@ -140,9 +211,15 @@
                   <span class="perm-check-icon">✓</span>
                   <span>Autenticação segura (sem partilha de palavra-passe)</span>
                 </li>
-                <li id="ssoPermBankingRow" style="display:none; color: var(--highlight-blue); font-weight: 600;">
-                  <span class="perm-check-icon" style="background: rgba(0, 128, 255, 0.15); color: var(--highlight-blue);">💳</span>
-                  <span>Dados bancários e saldo financeiro (Requisito da aplicação)</span>
+                <li id="ssoPermBankingRow" class="sso-banking-permission-item" style="display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; background: rgba(0, 128, 255, 0.05); border: 1.5px solid rgba(0, 128, 255, 0.25); border-radius: 10px; margin-top: 6px; cursor: pointer;">
+                  <label for="ssoGrantBankingCheckbox" style="display: flex; align-items: center; gap: 10px; width: 100%; cursor: pointer; margin: 0; user-select: none;">
+                    <input type="checkbox" id="ssoGrantBankingCheckbox" style="width: 18px; height: 18px; accent-color: #0080ff; cursor: pointer; flex-shrink: 0;">
+                    <span class="perm-check-icon" style="background: rgba(0, 128, 255, 0.18); color: #0080ff; font-size: 0.75rem; flex-shrink: 0;">&#128179;</span>
+                    <span style="display: flex; flex-direction: column; text-align: left; line-height: 1.35;">
+                      <strong style="color: #0f172a; font-size: 0.76rem; font-weight: 700;">Permitir acesso aos dados bancários</strong>
+                      <span style="font-size: 0.69rem; color: #55687d; font-weight: normal;">Partilhar saldo financeiro, IBAN e carteira associada (opcional)</span>
+                    </span>
+                  </label>
                 </li>
               </ul>
             </div>
@@ -159,6 +236,13 @@
             <!-- Opção de usar outra conta caso já exista sessão -->
             <div class="sso-switch-account-wrapper" id="ssoSwitchAccountWrapper" style="display:none;">
               <button type="button" class="sso-btn-link" id="ssoSwitchAccountBtn">Iniciar com outra conta</button>
+            </div>
+
+            <!-- Criar nova conta diretamente a partir do ecrã de autorização -->
+            <div style="margin-top: 10px; text-align: center;">
+              <button type="button" id="ssoToRegisterLink" style="background: none; border: none; font-size: 0.74rem; font-weight: 700; color: #0080ff; cursor: pointer; text-decoration: underline;">
+                Não tem conta NAI? Criar nova conta
+              </button>
             </div>
           </div>
 
@@ -419,7 +503,7 @@
                       <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"></path>
                     </svg>
                   </span>
-                  <input type="text" inputmode="email" id="sliderLogEmail" placeholder="utilizador@nai.com ou utilizador" value="demo@nai.com" required autocomplete="username">
+                  <input type="text" inputmode="email" id="sliderLogEmail" placeholder="utilizador@nai.com ou utilizador" required autocomplete="username">
                 </div>
 
                 <div class="input-box">
@@ -429,7 +513,7 @@
                       <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
                     </svg>
                   </span>
-                  <input type="password" id="sliderLogPass" placeholder="Palavra-passe" value="password123" required autocomplete="current-password">
+                  <input type="password" id="sliderLogPass" placeholder="Palavra-passe" required autocomplete="current-password">
                   <button type="button" class="btn-toggle-eye" aria-label="Mostrar ou ocultar senha">
                     <svg class="eye-off-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                       <path d="m9.88 9.88 4.24 4.24m-6.36-2.12a9 9 0 0 1 12.24 0M1 1l22 22M3 13.5A10.05 10.05 0 0 1 2 12s3-7 10-7a9.74 9.74 0 0 1 5.39 1.61M21.82 13.5a10.05 10.05 0 0 1-1.82 2.5C18 18 15 19 12 19a9.7 9.7 0 0 1-4.39-1.05"></path>
@@ -455,7 +539,16 @@
         <!-- Form: Criar Conta -->
         <div class="form-panel register-panel" id="sliderRegisterPanel">
           <div class="panel-content">
-            <h2 class="form-title">Criar conta</h2>
+            <h2 class="form-title" style="margin-bottom: 6px;">Criar conta</h2>
+            <!-- Seletor Pessoal / Empresarial -->
+            <div class="account-type-toggle" style="display:flex;background:#f1f5f9;padding:3px;border-radius:100px;margin-bottom:12px;border:1px solid #e2e8f0;width:100%;max-width:280px;margin-left:auto;margin-right:auto;">
+              <button type="button" class="btn-acc-type active" id="btnTypePersonalSlider" onclick="window.setAccountType('personal')" style="flex:1;border:none;border-radius:100px;padding:6px 10px;font-size:0.73rem;font-weight:700;cursor:pointer;background:#ffffff;color:#0b57d0;box-shadow:0 1px 3px rgba(0,0,0,0.08);transition:all 0.2s;font-family:inherit;">
+                Pessoal
+              </button>
+              <button type="button" class="btn-acc-type" id="btnTypeBusinessSlider" onclick="window.setAccountType('business')" style="flex:1;border:none;border-radius:100px;padding:6px 10px;font-size:0.73rem;font-weight:700;cursor:pointer;background:transparent;color:#64748b;transition:all 0.2s;font-family:inherit;">
+                Empresarial
+              </button>
+            </div>
 
             <!-- Stepper 4 Passos -->
             <div class="stepper-bar">
@@ -503,6 +596,17 @@
                       </svg>
                     </span>
                     <input type="text" id="sliderRegLastName" placeholder="Apelido / Sobrenome" required autocomplete="family-name">
+                  </div>
+                  <div class="input-box" id="sliderBoxCompany" style="display:none;margin-top:6px;">
+                    <span class="input-icon">
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="4" y="2" width="16" height="20" rx="2"></rect>
+                        <line x1="8" y1="6" x2="16" y2="6"></line>
+                        <line x1="8" y1="10" x2="16" y2="10"></line>
+                        <line x1="8" y1="14" x2="16" y2="14"></line>
+                      </svg>
+                    </span>
+                    <input type="text" id="sliderRegCompany" placeholder="Nome da empresa / organização (opcional)">
                   </div>
                 </div>
 
@@ -552,6 +656,14 @@
                   <p class="field-hint-text">
                     Endereço oficial: <strong id="sliderRegEmailPreview" style="color:var(--highlight-blue);">utilizador@nai.com</strong>
                   </p>
+                  <section class="paid-domain-option" aria-labelledby="sliderPaidDomainTitle">
+                    <h4 id="sliderPaidDomainTitle">Domínio de email personalizado</h4>
+                    <p>Pedido de configuração de domínio por € 10,00, processado pela Stripe.</p>
+                    <label for="sliderCustomEmailDomain">Domínio pretendido</label>
+                    <input id="sliderCustomEmailDomain" type="text" placeholder="empresa.pt" autocomplete="off" inputmode="url">
+                    <a class="paid-domain-checkout" href="team.html">Gerir plano Premium após iniciar sessão</a>
+                    <small>O pagamento não cria a caixa automaticamente. O domínio tem de ser verificado e configurado no fornecedor de email. Este link Stripe está em modo de teste.</small>
+                  </section>
                 </div>
 
                 <!-- PASSO 4: SENHA (Palavra-passe e Confirmação) -->
@@ -1025,6 +1137,14 @@
                   <p class="field-hint-text">
                     Endereço oficial: <strong id="sideRegEmailPreview" style="color:var(--highlight-blue);">utilizador@nai.com</strong>
                   </p>
+                  <section class="paid-domain-option" aria-labelledby="sidePaidDomainTitle">
+                    <h4 id="sidePaidDomainTitle">Domínio de email personalizado</h4>
+                    <p>Pedido de configuração de domínio por € 10,00, processado pela Stripe.</p>
+                    <label for="sideCustomEmailDomain">Domínio pretendido</label>
+                    <input id="sideCustomEmailDomain" type="text" placeholder="empresa.pt" autocomplete="off" inputmode="url">
+                    <a class="paid-domain-checkout" href="team.html">Gerir plano Premium após iniciar sessão</a>
+                    <small>O pagamento não cria a caixa automaticamente. O domínio tem de ser verificado e configurado no fornecedor de email. Este link Stripe está em modo de teste.</small>
+                  </section>
                 </div>
 
                 <!-- PASSO 4: SENHA -->
@@ -1332,7 +1452,7 @@
                       <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"></path>
                     </svg>
                   </span>
-                  <input type="text" inputmode="email" id="sideLogEmail" placeholder="utilizador@nai.com ou utilizador" value="demo@nai.com" required autocomplete="username">
+                  <input type="text" inputmode="email" id="sideLogEmail" placeholder="utilizador@nai.com ou utilizador" required autocomplete="username">
                 </div>
 
                 <div class="custom-input-box">
@@ -1342,7 +1462,7 @@
                       <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
                     </svg>
                   </span>
-                  <input type="password" id="sideLogPass" placeholder="Palavra-passe" value="password123" required>
+                  <input type="password" id="sideLogPass" placeholder="Palavra-passe" required autocomplete="current-password">
                 </div>
               </div>
 
@@ -1415,6 +1535,6 @@
       measurementId: "G-5T644B07YF"
     };
   </script>
-  <script src="script.js"></script>
+  <script src="script.js?v=20261207_firebase_auth_fix3"></script>
 </body>
 </html>

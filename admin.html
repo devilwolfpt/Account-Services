@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Administração de email | Account Services</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root{font-family:'Plus Jakarta Sans',system-ui,sans-serif;color:#14213d;background:#f3f6fb;font-synthesis:none}
+    *{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px}
+    .panel{width:min(100%,520px);background:#fff;border:1px solid #e3eaf4;border-radius:20px;padding:32px;box-shadow:0 20px 60px #20345a14}
+    .eyebrow{font-size:.72rem;text-transform:uppercase;letter-spacing:.13em;color:#635bff;font-weight:800}
+    h1{font-size:1.55rem;margin:8px 0}.intro{color:#64748b;font-size:.9rem;line-height:1.6;margin:0 0 24px}
+    label{display:block;font-size:.8rem;font-weight:700;margin:14px 0 6px}input{width:100%;padding:12px 13px;border:1px solid #ccd6e5;border-radius:10px;font:inherit;font-size:.9rem;color:#14213d}
+    input:focus,select:focus{outline:3px solid #635bff26;border-color:#635bff}select{width:100%;padding:12px 13px;border:1px solid #ccd6e5;border-radius:10px;background:#fff;color:#14213d;font:inherit;font-size:.9rem}button{width:100%;border:0;border-radius:10px;background:#635bff;color:#fff;padding:13px;font:inherit;font-weight:800;cursor:pointer;margin-top:18px}
+    button:disabled{opacity:.55;cursor:wait}.secondary{background:#eef2ff;color:#3730a3;margin-top:10px}.hidden{display:none!important}
+    .message{margin-top:16px;padding:12px 14px;border-radius:10px;font-size:.85rem;line-height:1.5;display:none}.message.show{display:block}.message.error{background:#fff1f2;color:#9f1239}.message.success{background:#ecfdf5;color:#065f46}
+    .note{margin-top:22px;border-top:1px solid #e8edf5;padding-top:16px;color:#64748b;font-size:.76rem;line-height:1.55}
+    .signed-in{font-size:.8rem;color:#475569;margin:4px 0 12px}.brand{display:flex;align-items:center;gap:10px;margin-bottom:26px}.brand-mark{width:34px;height:34px;border-radius:11px;background:linear-gradient(135deg,#0084ff,#6f3df7)}
+  </style>
+  <script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-auth-compat.js"></script>
+</head>
+<body>
+  <main class="panel">
+    <div class="brand"><span class="brand-mark" aria-hidden="true"></span><strong>Account Services</strong></div>
+    <div id="loginView">
+      <div class="eyebrow">Área privada</div>
+      <h1>Administração de email</h1>
+      <p class="intro">Inicia sessão com a conta de administrador autorizada para criar caixas Zoho ou encaminhamentos Cloudflare.</p>
+      <form id="loginForm">
+        <label for="adminEmail">Email de administrador</label>
+        <input id="adminEmail" type="email" autocomplete="username" required>
+        <label for="adminPassword">Palavra-passe</label>
+        <input id="adminPassword" type="password" autocomplete="current-password" required>
+        <button id="loginButton" type="submit">Iniciar sessão</button>
+      </form>
+    </div>
+    <div id="adminView" class="hidden">
+      <div class="eyebrow">Gestão de endereços</div>
+      <h1>Criar email personalizado</h1>
+      <p id="signedInAs" class="signed-in"></p>
+      <form id="mailboxForm">
+        <label for="provider">Serviço</label>
+        <select id="provider" required>
+          <option value="zoho">Zoho Mail — caixa real (plano gratuito limitado)</option>
+          <option value="cloudflare">Cloudflare — encaminhamento gratuito</option>
+        </select>
+        <label for="displayName">Nome completo</label>
+        <input id="displayName" maxlength="100" autocomplete="name" required>
+        <label for="mailboxEmail">Novo endereço</label>
+        <input id="mailboxEmail" type="email" placeholder="nome@dominio-gerido.pt" autocomplete="off" required>
+        <div id="zohoFields">
+          <label for="mailboxPassword">Palavra-passe inicial (mín. 12 caracteres)</label>
+          <input id="mailboxPassword" type="password" minlength="12" maxlength="100" autocomplete="new-password" required>
+        </div>
+        <div id="cloudflareFields" class="hidden">
+          <label for="forwardTo">Encaminhar para um email existente</label>
+          <input id="forwardTo" type="email" placeholder="destino@exemplo.com" autocomplete="email">
+        </div>
+        <button id="createButton" type="submit">Criar caixa de correio</button>
+      </form>
+      <button id="logoutButton" class="secondary" type="button">Terminar sessão</button>
+    </div>
+    <div id="feedback" class="message" role="status" aria-live="polite"></div>
+    <p class="note">Zoho cria uma caixa real nos limites do plano gratuito configurado. Cloudflare encaminha mensagens recebidas para um email de destino verificado; não cria uma caixa de entrada. Os serviços não cobram o checkout Stripe da Nai.</p>
+  </main>
+  <script>
+    const firebaseConfig = {
+      apiKey: 'AIzaSyAQgoPkEJtuCn6uWXYTQzD4B8mTRS9cdAk',
+      authDomain: 'account-services-3e9da.firebaseapp.com',
+      projectId: 'account-services-3e9da',
+      storageBucket: 'account-services-3e9da.firebasestorage.app',
+      messagingSenderId: '1036286140913',
+      appId: '1:1036286140913:web:bd130db8f542a60f81a450'
+    };
+    firebase.initializeApp(firebaseConfig);
+    const auth = firebase.auth();
+    const WORKER_URL = 'https://account-services-mail-admin.nai-account-services.workers.dev/api/create';
+    async function createMailbox(data) {
+      const user = auth.currentUser;
+      if (!user || WORKER_URL.includes('CONFIGURE-WORKER')) throw new Error('Configura o URL do Worker antes de criar endereços.');
+      const response = await fetch(WORKER_URL, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await user.getIdToken()}`, 'content-type': 'application/json' },
+        body: JSON.stringify(data)
+      });
+      const payload = await response.json();
+      if (!response.ok || !payload.ok) throw new Error(payload.error || 'Não foi possível criar o endereço.');
+      return { data: payload.result };
+    }
+    const loginView = document.getElementById('loginView');
+    const adminView = document.getElementById('adminView');
+    const feedback = document.getElementById('feedback');
+
+    function showMessage(message, type) {
+      feedback.textContent = message;
+      feedback.className = `message show ${type}`;
+    }
+    function renderUser(user) {
+      loginView.classList.toggle('hidden', Boolean(user));
+      adminView.classList.toggle('hidden', !user);
+      if (user) document.getElementById('signedInAs').textContent = `Sessão iniciada como ${user.email}.`;
+    }
+    auth.onAuthStateChanged(renderUser);
+
+    document.getElementById('provider').addEventListener('change', (event) => {
+      const isZoho = event.target.value === 'zoho';
+      document.getElementById('zohoFields').classList.toggle('hidden', !isZoho);
+      document.getElementById('cloudflareFields').classList.toggle('hidden', isZoho);
+      document.getElementById('mailboxPassword').required = isZoho;
+      document.getElementById('forwardTo').required = !isZoho;
+      document.getElementById('createButton').textContent = isZoho ? 'Criar caixa de correio' : 'Criar encaminhamento';
+    });
+
+    document.getElementById('loginForm').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const button = document.getElementById('loginButton');
+      button.disabled = true;
+      try {
+        await auth.signInWithEmailAndPassword(document.getElementById('adminEmail').value.trim(), document.getElementById('adminPassword').value);
+        feedback.className = 'message';
+        document.getElementById('adminPassword').value = '';
+      } catch (error) {
+        showMessage(error.code === 'auth/operation-not-allowed' ? 'Ativa o método Email/Palavra-passe em Firebase Authentication.' : 'Não foi possível iniciar sessão. Confirma a conta de administrador e a palavra-passe.', 'error');
+      } finally { button.disabled = false; }
+    });
+
+    document.getElementById('mailboxForm').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const button = document.getElementById('createButton');
+      const passwordInput = document.getElementById('mailboxPassword');
+      button.disabled = true;
+      try {
+        const result = await createMailbox({
+          provider: document.getElementById('provider').value,
+          displayName: document.getElementById('displayName').value.trim(),
+          email: document.getElementById('mailboxEmail').value.trim(),
+          password: passwordInput.value,
+          forwardTo: document.getElementById('forwardTo').value.trim()
+        });
+        passwordInput.value = '';
+        showMessage(result.data.mailbox
+          ? `Caixa de correio Zoho criada: ${result.data.email}. A pessoa terá de alterar a palavra-passe no primeiro acesso.`
+          : `Encaminhamento criado: ${result.data.email} → ${result.data.forwardTo}.`, 'success');
+        document.getElementById('mailboxForm').reset();
+        document.getElementById('provider').dispatchEvent(new Event('change'));
+      } catch (error) {
+        showMessage(error.message || 'Não foi possível criar o endereço. Confirma o serviço, o domínio e as permissões.', 'error');
+      } finally { button.disabled = false; }
+    });
+
+    document.getElementById('logoutButton').addEventListener('click', () => auth.signOut());
+  </script>
+</body>
+</html>

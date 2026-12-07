@@ -1,0 +1,34 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedInAs(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+    function safeProfile() {
+      return request.resource.data.keys().hasOnly([
+        'uid', 'name', 'firstName', 'lastName', 'username', 'email', 'domain',
+        'birthDate', 'gender', 'provider', 'createdAt', 'updatedAt'
+      ])
+      && !request.resource.data.keys().hasAny([
+        'role', 'isOwner', 'isPremium', 'premium', 'plan', 'entitlement',
+        'subscription', 'password', 'passwordHash', 'teamLimit', 'teamSeats'
+      ]);
+    }
+    match /nai_profiles/{uid} {
+      allow read: if signedInAs(uid);
+      allow create, update: if signedInAs(uid)
+        && request.resource.data.uid == uid
+        && request.resource.data.email == request.auth.token.email
+        && safeProfile();
+      allow delete: if signedInAs(uid);
+    }
+    // Os documentos legados contêm hashes de palavra-passe e não são a fonte
+    // de autenticação. Não permitir que clientes os leiam ou alterem.
+    match /nai_accounts/{document=**} {
+      allow read, write: if false;
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

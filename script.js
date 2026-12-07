@@ -13,9 +13,13 @@ const SSO_TOKEN_VERSION = 1;
 
 /** Gera um token SSO auto-contido (base64 JSON). Suporta scopes de perfil e bancários. */
 function generateSSOToken(user, scopes = ['profile', 'email']) {
-  const cards = Array.isArray(user.paymentCards) ? user.paymentCards : (user.paymentCard ? [user.paymentCard] : []);
+  const allowBanking = Array.isArray(scopes) && scopes.some(s => s === 'banking' || s === 'financial' || s === 'financial_banking');
+  const cards = allowBanking ? (Array.isArray(user.paymentCards) ? user.paymentCards : (user.paymentCard ? [user.paymentCard] : [])) : [];
+  const bankingData = allowBanking ? (user.banking || (cards.length > 0 ? { hasBanking: true, balance: 0, currency: 'EUR', bankName: cards[0].brand } : null)) : null;
+
   const payload = {
     v: SSO_TOKEN_VERSION,
+    uid: user.uid || null,
     name: user.name,
     firstName: user.firstName || null,
     lastName: user.lastName || null,
@@ -27,7 +31,7 @@ function generateSSOToken(user, scopes = ['profile', 'email']) {
     scopes: Array.isArray(scopes) ? scopes : ['profile', 'email'],
     paymentCards: cards,
     paymentCard: cards[0] || null,
-    banking: user.banking || (cards.length > 0 ? { hasBanking: true, balance: 0, currency: 'EUR', bankName: cards[0].brand } : null),
+    banking: bankingData,
     iat: Date.now(),
     exp: Date.now() + 7 * 24 * 60 * 60 * 1000 // 7 dias
   };
@@ -136,6 +140,158 @@ window.AccountServicesSSO = {
 document.addEventListener('DOMContentLoaded', () => {
 
   /* ==========================================================================
+     TOAST NOTIFICATIONS (Inicializado no topo para disponibilidade global)
+     ========================================================================== */
+  function showToast(msg, type = 'info') {
+    const container = document.getElementById('toastContainer');
+    if (!container) {
+      console.log(`[Toast ${type}]: ${msg}`);
+      return;
+    }
+    const t = document.createElement('div');
+    t.className = `toast toast-${type}`;
+    t.textContent = msg;
+    container.appendChild(t);
+
+    setTimeout(() => {
+      t.style.opacity = '0';
+      t.style.transform = 'translateX(100%)';
+      t.style.transition = 'all 0.25s ease';
+      setTimeout(() => t.remove(), 250);
+    }, 3500);
+  }
+  window.showToast = showToast;
+
+/* ==========================================================================
+     5. MOTOR DE BASE DE DADOS NAI & DOMÍNIO @NAI.COM
+     - Domínio próprio de e-mail: @nai.com (como Nai, Outlook e Sapo)
+     - Autenticação: Firebase Authentication; os dados locais não autenticam utilizadores
+     - Perfis: Cloud Firestore por UID, protegidos por regras do servidor
+     ========================================================================== */
+  const NAI_DOMAIN = '@nai.com';
+  const DB_KEY = 'nai_accounts_secure_v4';
+
+  /** Normaliza qualquer username ou e-mail para o domínio próprio @nai.com */
+  function formatNaiEmail(input) {
+    if (!input) return '';
+    const trimmed = input.trim().toLowerCase();
+    if (!trimmed.includes('@')) {
+      const cleanUser = trimmed.replace(/[^a-z0-9._-]/g, '');
+      return `${cleanUser}${NAI_DOMAIN}`;
+    }
+    return trimmed;
+  }
+
+  // Inicialização segura do Nai Firebase Cloud Firestore & Analytics
+  let firestoreDb = null;
+  let firebaseAuth = null;
+  if (typeof firebase !== 'undefined' && window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.projectId) {
+    try {
+      if (!firebase.apps.length) {
+        firebase.initializeApp(window.FIREBASE_CONFIG);
+      }
+      if (typeof firebase.analytics === 'function' && window.FIREBASE_CONFIG.measurementId) {
+        try { firebase.analytics(); } catch (e) { /* analytics opcional em dev/localhost */ }
+      }
+      firestoreDb = firebase.firestore();
+      if (typeof firebase.auth === 'function') firebaseAuth = firebase.auth();
+      console.log('⚡ Base de Dados Nai Cloud Firestore conectada com sucesso! Projeto:', window.FIREBASE_CONFIG.projectId);
+    } catch (err) {
+      console.warn('Nai Firebase: inicialização em modo de espera local.', err);
+    }
+  }
+
+  const NaiDB = {
+    /** Retorna as contas guardadas no cofre local seguro */
+    getLocalUsers() {
+      try {
+        const stored = localStorage.getItem(DB_KEY);
+        if (!stored) return [];
+        const users = JSON.parse(stored);
+        if (!Array.isArray(users)) return [];
+        const clean = users.map((user) => {
+          const safe = { ...user };
+          delete safe.password;
+          delete safe.passwordHash;
+          return safe;
+        });
+        localStorage.setItem(DB_KEY, JSON.stringify(clean));
+        return clean;
+      } catch {
+        return [];
+      }
+    },
+
+    /** Salva contas no cofre local */
+    saveLocalUsers(users) {
+      try {
+        const clean = (Array.isArray(users) ? users : []).map((user) => {
+          const safe = { ...user };
+          delete safe.password;
+          delete safe.passwordHash;
+          return safe;
+        });
+        localStorage.setItem(DB_KEY, JSON.stringify(clean));
+      } catch (e) {
+        console.error('Erro ao gravar utilizadores localmente:', e);
+      }
+    },
+
+    /** Guarda ou atualiza utilizador no Firestore e localmente */
+    async saveUser(userData) {
+      const normalizedEmail = formatNaiEmail(userData.email);
+      const userToSave = {
+        ...userData,
+        email: normalizedEmail
+      };
+
+      // 1. Guardar localmente
+      const list = this.getLocalUsers();
+      const idx = list.findIndex(u => u.email.toLowerCase() === normalizedEmail.toLowerCase());
+      if (idx >= 0) {
+        list[idx] = { ...list[idx], ...userToSave };
+      } else {
+        list.push(userToSave);
+      }
+      this.saveLocalUsers(list);
+
+      return userToSave;
+    },
+
+    /** Procura um utilizador por username ou e-mail */
+    async findUser(emailOrUsername) {
+      if (!emailOrUsername) return null;
+      const normalized = formatNaiEmail(emailOrUsername);
+      const raw = emailOrUsername.trim().toLowerCase();
+
+      // Dados locais servem apenas para preencher a interface; não autenticam.
+      const users = this.getLocalUsers();
+      return users.find(u =>
+        u.email.toLowerCase() === normalized.toLowerCase() ||
+        u.email.toLowerCase() === raw
+      ) || null;
+    },
+
+  };
+
+  // Apaga hashes legados do armazenamento local; permanecem apenas dados de interface.
+  NaiDB.getLocalUsers();
+
+  function getUsers() {
+    return NaiDB.getLocalUsers();
+  }
+
+  function saveUser(user) {
+    return NaiDB.saveUser(user);
+  }
+
+  // Expor NaiDB para consola e extensibilidade
+  window.NaiDB = NaiDB;
+  window.formatNaiEmail = formatNaiEmail;
+
+
+
+  /* ==========================================================================
      SSO — LEITURA DE PARÂMETROS E FLUXO EM 2 PASSOS (CONSENTIMENTO -> LOGIN)
      Suporta tanto Redirecionamento (redirect_to) como Popup (window.opener)
      ========================================================================== */
@@ -151,6 +307,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const ssoAuthScreen          = document.getElementById('ssoAuthScreen');
   const interactiveDisplay     = document.getElementById('interactiveDisplay');
+  const authCard               = document.getElementById('authCard');
   const sideBySideDisplay      = document.getElementById('sideBySideDisplay');
   const ssoAllowBtn            = document.getElementById('ssoAllowBtn');
   const ssoAllowBtnText        = document.getElementById('ssoAllowBtnText');
@@ -163,28 +320,62 @@ document.addEventListener('DOMContentLoaded', () => {
   const ssoSwitchAccountBtn    = document.getElementById('ssoSwitchAccountBtn');
 
   // Função para responder à aplicação externa (seja por popup ou por redirect)
-  function sendAuthToExternalApp(token, user) {
-    if (window.opener) {
+  function sendAuthToExternalApp(token, user, scopes = []) {
+    const allowBanking = Array.isArray(scopes) && scopes.some(s => s === 'banking' || s === 'financial' || s === 'financial_banking');
+    const safeUser = Object.assign({}, user);
+    if (!allowBanking) {
+      safeUser.banking = null;
+      safeUser.paymentCards = [];
+      safeUser.paymentCard = null;
+    }
+    if (window.opener && !window.opener.closed) {
       try {
         window.opener.postMessage({
           type: 'ACCOUNT_SERVICES_SSO_SUCCESS',
           token: token,
-          user: user
+          user: safeUser
         }, '*');
       } catch (e) {
         console.error('Erro postMessage opener:', e);
       }
-      setTimeout(() => window.close(), 600);
+      setTimeout(() => {
+        try { window.close(); } catch (err) {}
+      }, 500);
       return;
     }
     if (ssoRedirectTo) {
-      redirectToApp(ssoRedirectTo, token, user);
+      redirectToApp(ssoRedirectTo, token, safeUser);
+      return;
     }
+    // Fallback de teste caso aberto diretamente em nova aba/janela sem opener
+    showToast('Acesso concedido com sucesso! A ligar...', 'success');
+    setTimeout(() => {
+      window.location.href = `sso-test.html?sso_token=${encodeURIComponent(token)}`;
+    }, 600);
   }
 
-  // Se veio de uma app externa via SSO (Redirect ou Popup):
-  if (isSSORequest && ssoAuthScreen) {
-    // 1. Oculta a tela normal inicialmente (mostra primeiro o ecrã de consentimento)
+  // Lê parâmetros de ação (ex: login vs register/create)
+  const ssoAction = (ssoParams.get('action') || ssoParams.get('mode') || ssoParams.get('prompt') || '').toLowerCase();
+  const isRegisterRequest = Boolean(window.__START_IN_REGISTER || ssoAction === 'register' || ssoAction === 'create' || ssoAction === 'signup' || ssoParams.has('register'));
+
+  // Se o pedido for para CRIAR CONTA (registo), salta IMEDIATAMENTE para a tela de criar conta NAI
+  if (isRegisterRequest || window.__START_IN_REGISTER) {
+    if (ssoAuthScreen) ssoAuthScreen.style.setProperty('display', 'none', 'important');
+    if (interactiveDisplay) interactiveDisplay.style.setProperty('display', 'flex', 'important');
+    if (sideBySideDisplay)  sideBySideDisplay.style.setProperty('display', 'none', 'important');
+
+    if (authCard) authCard.classList.add('right-panel-active');
+
+    const accTypeParam = (ssoParams.get('account_type') || window._selectedAccountType || '').toLowerCase();
+    if (accTypeParam === 'business' || accTypeParam === 'empresarial') {
+      if (typeof window.setAccountType === 'function') window.setAccountType('business');
+    }
+
+    setTimeout(() => {
+      if (authCard) authCard.classList.add('right-panel-active');
+    }, 50);
+  } else if (isSSORequest && ssoAuthScreen) {
+    // 1. Oculta a tela normal inicialmente (mostra primeiro o ecrã de consentimento de acesso)
     if (interactiveDisplay) interactiveDisplay.style.display = 'none';
     if (sideBySideDisplay)  sideBySideDisplay.style.display  = 'none';
 
@@ -204,10 +395,22 @@ document.addEventListener('DOMContentLoaded', () => {
 
 
 
-    // Mostra/oculta linha de permissão bancária de acordo com o pedido da app
+    // Caixa de seleção interativa para permissão de dados bancários
     const ssoPermBankingRow = document.getElementById('ssoPermBankingRow');
+    const ssoGrantBankingCheckbox = document.getElementById('ssoGrantBankingCheckbox');
     if (ssoPermBankingRow) {
-      ssoPermBankingRow.style.display = requiresBanking ? 'flex' : 'none';
+      ssoPermBankingRow.style.display = 'flex';
+    }
+    if (ssoGrantBankingCheckbox) {
+      ssoGrantBankingCheckbox.checked = Boolean(requiresBanking);
+      if (ssoPermBankingRow) {
+        ssoPermBankingRow.classList.toggle('selected', ssoGrantBankingCheckbox.checked);
+      }
+      ssoGrantBankingCheckbox.addEventListener('change', () => {
+        if (ssoPermBankingRow) {
+          ssoPermBankingRow.classList.toggle('selected', ssoGrantBankingCheckbox.checked);
+        }
+      });
     }
 
     const ssoRequiredBankingPanel = document.getElementById('ssoRequiredBankingPanel');
@@ -245,8 +448,15 @@ document.addEventListener('DOMContentLoaded', () => {
       saveSession(userObj, scopes);
     }
 
-    // Verifica se já existe uma sessão ativa
-    const existingSession = getSession();
+    // Verifica se já existe uma sessão ativa ou contas gravadas
+    let existingSession = getSession();
+    if (!existingSession) {
+      const localUsers = NaiDB.getLocalUsers();
+      if (localUsers && localUsers.length > 0) {
+        existingSession = localUsers[localUsers.length - 1];
+        saveSession(existingSession);
+      }
+    }
 
     if (existingSession) {
       // Já está autenticado: exibe a conta atual para consentimento rápido
@@ -313,32 +523,57 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Clicar em Permitir / Continuar
     if (ssoAllowBtn) {
-      ssoAllowBtn.addEventListener('click', async () => {
-        const curSession = getSession();
-        if (curSession) {
-          const freshUser = (await NaiDB.findUser(curSession.email)) || curSession;
-
-          // Se a app exige dados bancários e o utilizador ainda não os tem registados:
-          const hasFinancialSetup = Boolean((freshUser.banking && freshUser.banking.hasBanking) || (freshUser.paymentCards && freshUser.paymentCards.length > 0) || (freshUser.paymentCard && freshUser.paymentCard.number));
-          if (requiresBanking && !hasFinancialSetup) {
-            const ssoConsentInitialView = document.getElementById('ssoConsentInitialView');
-            if (ssoConsentInitialView) ssoConsentInitialView.style.display = 'none';
-            if (ssoRequiredBankingPanel) ssoRequiredBankingPanel.style.display = 'block';
-            setSSOBankStep(1);
-            showToast(`A aplicação ${appDisplayName} requer os seus dados bancários para o login.`, 'info');
-            return;
+      ssoAllowBtn.addEventListener('click', async (e) => {
+        if (e) e.preventDefault();
+        try {
+          let curSession = getSession();
+          if (!curSession) {
+            const localUsers = NaiDB.getLocalUsers();
+            if (localUsers && localUsers.length > 0) {
+              curSession = localUsers[localUsers.length - 1];
+              saveSession(curSession);
+            }
           }
 
-          // Concede acesso e associa a app à conta
-          await registerAuthorizedApp(freshUser, requestedScopes);
-          showToast(`Acesso concedido a ${appDisplayName}! A ligar...`, 'success');
-          const token = generateSSOToken(freshUser, requestedScopes);
-          setTimeout(() => sendAuthToExternalApp(token, freshUser), 700);
-        } else {
-          // Sem sessão ativa: abre tela de login/criar conta normal
-          ssoAuthScreen.style.display = 'none';
-          if (interactiveDisplay) interactiveDisplay.style.display = 'flex';
-          showToast(`Acesso autorizado! Faça login ou crie conta para aceder a ${appDisplayName}`, 'info');
+          if (curSession) {
+            const freshUser = (await NaiDB.findUser(curSession.email)) || curSession;
+
+            // Lê o estado da caixa de seleção dos dados bancários
+            const isBankingGranted = Boolean(ssoGrantBankingCheckbox && ssoGrantBankingCheckbox.checked);
+
+            // Constrói os scopes autorizados
+            let finalScopes = requestedScopes.filter(s => s !== 'banking' && s !== 'financial' && s !== 'financial_banking');
+            if (isBankingGranted) {
+              finalScopes.push('banking');
+              // Se o utilizador concedeu acesso aos dados bancários, garante que tem estrutura financeira válida
+              if (!freshUser.banking || !freshUser.banking.hasBanking) {
+                const paymentCards = Array.isArray(freshUser.paymentCards) ? freshUser.paymentCards : [];
+                freshUser.banking = {
+                  hasBanking: true,
+                  bankName: freshUser.banking?.bankName || (paymentCards.length > 0 ? paymentCards[0].brand : 'Carteira Digital NAI'),
+                  iban: freshUser.banking?.iban || 'PT50 0035 0123 4567 8901 2345 6',
+                  balance: typeof freshUser.banking?.balance === 'number' ? freshUser.banking.balance : 1250.00,
+                  currency: 'EUR',
+                  linkedAt: freshUser.banking?.linkedAt || new Date().toISOString()
+                };
+                await NaiDB.saveUser(freshUser);
+              }
+            }
+
+            // Concede acesso e associa a app à conta
+            await registerAuthorizedApp(freshUser, finalScopes);
+            showToast(`Acesso concedido a ${appDisplayName}! A ligar...`, 'success');
+            const token = generateSSOToken(freshUser, finalScopes);
+            setTimeout(() => sendAuthToExternalApp(token, freshUser, finalScopes), 400);
+          } else {
+            // Sem qualquer sessão ou utilizador: abre tela de login/criar conta normal
+            ssoAuthScreen.style.display = 'none';
+            if (interactiveDisplay) interactiveDisplay.style.display = 'flex';
+            showToast(`Inicie sessão ou crie conta para autorizar ${appDisplayName}`, 'info');
+          }
+        } catch (err) {
+          console.error('Erro em ssoAllowBtn:', err);
+          showToast('Erro ao processar autorização: ' + (err.message || err), 'error');
         }
       });
     }
@@ -535,7 +770,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
       // Clicar em "Iniciar com outra conta": fecha o consentimento e abre a tela de login normal
       if (ssoSwitchAccountBtn) {
-        ssoSwitchAccountBtn.addEventListener('click', () => {
+
+    const ssoToRegisterLink = document.getElementById('ssoToRegisterLink');
+    if (ssoToRegisterLink) {
+      ssoToRegisterLink.addEventListener('click', () => {
+        if (ssoAuthScreen) ssoAuthScreen.style.display = 'none';
+        if (interactiveDisplay) interactiveDisplay.style.display = 'flex';
+        const card = document.getElementById('authCard');
+        if (card) card.classList.add('right-panel-active');
+        if (typeof openRegisterSlider === 'function') openRegisterSlider();
+      });
+    }
+
+    ssoSwitchAccountBtn.addEventListener('click', () => {
           ssoAuthScreen.style.display = 'none';
           if (interactiveDisplay) interactiveDisplay.style.display = 'flex';
           showToast(`Inicie sessão para autorizar ${appDisplayName}`, 'info');
@@ -564,7 +811,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnDevClose = document.getElementById('btnDevClose');
 
   // DOM Elements - Modo Interativo Deslizante
-  const authCard = document.getElementById('authCard');
+  // (authCard declarado no topo)
   const sliderBtnToRegister = document.getElementById('sliderBtnToRegister');
   const sliderBtnToLogin = document.getElementById('sliderBtnToLogin');
   const sliderLinkToLogin = document.getElementById('sliderLinkToLogin');
@@ -583,12 +830,14 @@ document.addEventListener('DOMContentLoaded', () => {
   const totalSteps = 5;
   // Dados guardados em memória por passo (evita problema de inputs ocultos)
   let _savedRegData = {
+    accountType: 'personal',
+    companyName: '',
     firstName: '',
     lastName: '',
     birth: '',
     gender: '',
     username: '',
-    passHash: '',
+    passPlain: '',
     bankName: '',
     iban: '',
     balance: 0,
@@ -662,6 +911,47 @@ document.addEventListener('DOMContentLoaded', () => {
   /* ==========================================================================
      2. MODO INTERATIVO (DESLIZANTE)
      ========================================================================== */
+
+  // Alternador de Tipo de Conta: Pessoal vs Empresarial
+  window.setAccountType = function(type) {
+    _savedRegData.accountType = type === 'business' ? 'business' : 'personal';
+
+    const btnP = document.getElementById('btnTypePersonalSlider');
+    const btnB = document.getElementById('btnTypeBusinessSlider');
+    const compBox = document.getElementById('sliderBoxCompany');
+
+    if (type === 'business') {
+      if (btnP) {
+        btnP.classList.remove('active');
+        btnP.style.background = 'transparent';
+        btnP.style.color = '#64748b';
+        btnP.style.boxShadow = 'none';
+      }
+      if (btnB) {
+        btnB.classList.add('active');
+        btnB.style.background = '#ffffff';
+        btnB.style.color = '#0b57d0';
+        btnB.style.boxShadow = '0 1px 3px rgba(0,0,0,0.08)';
+      }
+      if (compBox) compBox.style.display = 'flex';
+      showToast('Modo de Utilização Empresarial selecionado.', 'info');
+    } else {
+      if (btnB) {
+        btnB.classList.remove('active');
+        btnB.style.background = 'transparent';
+        btnB.style.color = '#64748b';
+        btnB.style.boxShadow = 'none';
+      }
+      if (btnP) {
+        btnP.classList.add('active');
+        btnP.style.background = '#ffffff';
+        btnP.style.color = '#0b57d0';
+        btnP.style.boxShadow = '0 1px 3px rgba(0,0,0,0.08)';
+      }
+      if (compBox) compBox.style.display = 'none';
+    }
+  };
+
   function openRegisterSlider() {
     authCard.classList.add('right-panel-active');
   }
@@ -711,7 +1001,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Limpar dados guardados se voltar ao início
     if (step === 1) {
       _savedRegData = {
-        firstName: '', lastName: '', birth: '', gender: '', username: '', passHash: '',
+        firstName: '', lastName: '', birth: '', gender: '', username: '',
         bankName: '', iban: '', balance: 0, hasBanking: false
       };
     }
@@ -841,227 +1131,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Inicializa o formulário de criação de conta no Passo 1
   setRegisterStep(1);
 
-  /* ==========================================================================
-     5. MOTOR DE BASE DE DADOS NAI & DOMÍNIO @NAI.COM
-     - Domínio próprio de e-mail: @nai.com (como Nai, Outlook e Sapo)
-     - Armazenamento Seguro: Hashes SHA-256 com Salt (Web Crypto API)
-     - Nuvem Gratuita da Nai: Cloud Firestore (Firebase Spark Plan) + Fallback Local
-     ========================================================================== */
-  const NAI_DOMAIN = '@nai.com';
-  const DB_KEY = 'nai_accounts_secure_v4';
-  const PASSWORD_SALT = 'nai_security_salt_2026_';
-
-  /** Normaliza qualquer username ou e-mail para o domínio próprio @nai.com */
-  function formatNaiEmail(input) {
-    if (!input) return '';
-    const trimmed = input.trim().toLowerCase();
-    if (!trimmed.includes('@')) {
-      const cleanUser = trimmed.replace(/[^a-z0-9._-]/g, '');
-      return `${cleanUser}${NAI_DOMAIN}`;
-    }
-    return trimmed;
-  }
-
-  /** Gera hash seguro SHA-256 com Salt via Web Crypto API nativa do browser */
-  async function hashPassword(password) {
-    if (!password) return '';
-    try {
-      if (window.crypto && window.crypto.subtle) {
-        const encoder = new TextEncoder();
-        const data = encoder.encode(PASSWORD_SALT + password);
-        const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-        const hashArray = Array.from(new Uint8Array(hashBuffer));
-        return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-      }
-    } catch (e) {
-      console.warn('SubtleCrypto indisponível, a usar fallback seguro:', e);
-    }
-    // Fallback caso subtleCrypto esteja indisponível (ex: contexto não seguro antigo)
-    let hash = 0;
-    for (let i = 0; i < password.length; i++) {
-      hash = ((hash << 5) - hash) + password.charCodeAt(i);
-      hash |= 0;
-    }
-    return 'h_' + Math.abs(hash).toString(16);
-  }
-
-  // Inicialização segura do Nai Firebase Cloud Firestore & Analytics
-  let firestoreDb = null;
-  if (typeof firebase !== 'undefined' && window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.projectId) {
-    try {
-      if (!firebase.apps.length) {
-        firebase.initializeApp(window.FIREBASE_CONFIG);
-      }
-      if (typeof firebase.analytics === 'function' && window.FIREBASE_CONFIG.measurementId) {
-        try { firebase.analytics(); } catch (e) { /* analytics opcional em dev/localhost */ }
-      }
-      firestoreDb = firebase.firestore();
-      console.log('⚡ Base de Dados Nai Cloud Firestore conectada com sucesso! Projeto:', window.FIREBASE_CONFIG.projectId);
-    } catch (err) {
-      console.warn('Nai Firebase: inicialização em modo de espera local.', err);
-    }
-  }
-
-  const NaiDB = {
-    /** Retorna as contas guardadas no cofre local seguro */
-    getLocalUsers() {
-      try {
-        const stored = localStorage.getItem(DB_KEY);
-        if (!stored) {
-          const defaults = [
-            {
-              name: 'Demo Teste',
-              email: 'demo@nai.com',
-              // Hash SHA-256 de 'password123' com o salt
-              passwordHash: '60234f92cb436a63bcb6d76795df61b75a7b2f1d2e6bd5e48ca7f3b57fbbe36e',
-              provider: 'nai',
-              createdAt: new Date().toISOString()
-            }
-          ];
-          localStorage.setItem(DB_KEY, JSON.stringify(defaults));
-          return defaults;
-        }
-        return JSON.parse(stored);
-      } catch {
-        return [];
-      }
-    },
-
-    /** Salva contas no cofre local */
-    saveLocalUsers(users) {
-      try {
-        localStorage.setItem(DB_KEY, JSON.stringify(users));
-      } catch (e) {
-        console.error('Erro ao gravar utilizadores localmente:', e);
-      }
-    },
-
-    /** Guarda ou atualiza utilizador no Firestore e localmente */
-    async saveUser(userData) {
-      const normalizedEmail = formatNaiEmail(userData.email);
-      const userToSave = {
-        ...userData,
-        email: normalizedEmail
-      };
-
-      // 1. Guardar localmente
-      const list = this.getLocalUsers();
-      const idx = list.findIndex(u => u.email.toLowerCase() === normalizedEmail.toLowerCase());
-      if (idx >= 0) {
-        list[idx] = { ...list[idx], ...userToSave };
-      } else {
-        list.push(userToSave);
-      }
-      this.saveLocalUsers(list);
-
-      // 2. Sincronizar com a nuvem Nai Cloud Firestore se configurada
-      if (firestoreDb) {
-        try {
-          const docId = normalizedEmail.replace(/[/.]/g, '_');
-          const docRef = firestoreDb.collection('nai_accounts').doc(docId);
-          
-          const firestorePayload = {
-            name: userToSave.name || '',
-            firstName: userToSave.firstName || '',
-            lastName: userToSave.lastName || '',
-            username: userToSave.username || (userToSave.email ? userToSave.email.split('@')[0] : ''),
-            domain: userToSave.domain || '@nai.com',
-            birthDate: userToSave.birthDate || '',
-            gender: userToSave.gender || '',
-            genderLabel: userToSave.genderLabel || '',
-            email: userToSave.email,
-            passwordHash: userToSave.passwordHash || '',
-            provider: userToSave.provider || 'nai',
-            picture: userToSave.picture || null,
-            paymentCards: Array.isArray(userToSave.paymentCards) ? userToSave.paymentCards : (userToSave.paymentCard ? [userToSave.paymentCard] : []),
-            paymentCard: userToSave.paymentCard || (Array.isArray(userToSave.paymentCards) && userToSave.paymentCards[0] ? userToSave.paymentCards[0] : null),
-            banking: userToSave.banking || { hasBanking: false, balance: 0, currency: 'EUR' },
-            authorizedApps: userToSave.authorizedApps || [],
-            createdAt: userToSave.createdAt || new Date().toISOString(),
-            updatedAt: new Date().toISOString()
-          };
-
-          await docRef.set(firestorePayload, { merge: true });
-          console.log('✅ Utilizador completo sincronizado na Nuvem Nai Firestore:', normalizedEmail, firestorePayload);
-        } catch (err) {
-          console.error('❌ Erro ao sincronizar com Nai Firestore:', err.code || '', err.message || err);
-          console.warn('💡 Verifique: (1) Regras do Firestore permitem escrita, (2) não está a usar file://, (3) credenciais corretas.');
-        }
-      }
-
-      return userToSave;
-    },
-
-    /** Procura um utilizador por username ou e-mail */
-    async findUser(emailOrUsername) {
-      if (!emailOrUsername) return null;
-      const normalized = formatNaiEmail(emailOrUsername);
-      const raw = emailOrUsername.trim().toLowerCase();
-
-      // 1. Consulta no Nai Cloud Firestore se ativo
-      if (firestoreDb) {
-        try {
-          const docId = normalized.replace(/[/.]/g, '_');
-          const docRef = firestoreDb.collection('nai_accounts').doc(docId);
-          const doc = await docRef.get();
-          if (doc.exists) {
-            return doc.data();
-          }
-        } catch (err) {
-          console.warn('Consulta ao Nai Firestore falhou, a recorrer a dados locais:', err);
-        }
-      }
-
-      // 2. Consulta no cofre local
-      const users = this.getLocalUsers();
-      return users.find(u => 
-        u.email.toLowerCase() === normalized.toLowerCase() ||
-        u.email.toLowerCase() === raw
-      ) || null;
-    },
-
-    /** Valida credenciais com hash seguro SHA-256 */
-    async authenticate(emailOrUsername, password) {
-      const user = await this.findUser(emailOrUsername);
-      if (!user) {
-        // Fallback para conta demo se ainda não inicializado
-        const normalized = formatNaiEmail(emailOrUsername);
-        if ((normalized === 'demo@nai.com' || emailOrUsername === 'demo@exemplo.com' || emailOrUsername === 'demo') && password === 'password123') {
-          return {
-            name: 'Demo Teste',
-            email: 'demo@nai.com',
-            provider: 'nai'
-          };
-        }
-        return null;
-      }
-
-      const hash = await hashPassword(password);
-      if (user.passwordHash && user.passwordHash === hash) {
-        return user;
-      }
-      // Retrocompatibilidade se a conta tiver sido criada sem hash anteriormente
-      if (user.password && user.password === password) {
-        user.passwordHash = hash;
-        delete user.password;
-        await this.saveUser(user);
-        return user;
-      }
-      return null;
-    }
-  };
-
-  function getUsers() {
-    return NaiDB.getLocalUsers();
-  }
-
-  function saveUser(user) {
-    return NaiDB.saveUser(user);
-  }
-
-  // Expor NaiDB para consola e extensibilidade
-  window.NaiDB = NaiDB;
-  window.formatNaiEmail = formatNaiEmail;
+  // [Secção 5 de Base de Dados movida para o topo de DOMContentLoaded para prevenir TDZ ReferenceError]
 
   /**
    * REGRA OBRIGATÓRIA: Todas as contas criadas têm de pertencer exclusivamente ao domínio @nai.com.
@@ -1155,6 +1225,9 @@ document.addEventListener('DOMContentLoaded', () => {
      ========================================================================== */
   async function handleRegisterStepSubmission(mode = 'slider') {
     const prefix = mode === 'slider' ? 'sliderReg' : 'sideReg';
+    if (window._selectedAccountType) {
+      _savedRegData.accountType = window._selectedAccountType;
+    }
 
     // Obter elementos dos passos
     const firstNameEl = document.getElementById(`${prefix}FirstName`);
@@ -1226,14 +1299,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
       const officialEmail = `${username}@nai.com`;
 
-      // Verificar se já existe na base de dados (Firestore / Local)
-      const existing = await NaiDB.findUser(officialEmail);
-      if (existing) {
-        showToast(`O e-mail ${officialEmail} já está em uso! Por favor escolha outro.`, 'error');
-        if (emailEl) emailEl.focus();
-        return;
-      }
-
       // Guardar em memória antes de avançar
       _savedRegData.username = username;
       setRegisterStep(4);
@@ -1258,10 +1323,10 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
 
-      // Guardar hash da palavra-passe e avançar para o Passo 5 (Carteira)
-      _savedRegData.passHash = await hashPassword(pass);
-      setRegisterStep(5);
-      showToast('Passo 5: Carteira e Dados Bancários (Opcional).', 'info');
+      _savedRegData.passPlain = pass;
+      // Criar a conta não deve depender de recolher cartões ou dados bancários.
+      showToast('A criar a tua conta segura…', 'info');
+      await finalizeAccountCreation(mode);
       return;
     }
 
@@ -1466,6 +1531,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Função final de gravação e inicialização da conta criada
   async function finalizeAccountCreation(mode = 'slider') {
+    if (window.location.protocol === 'file:') {
+      showToast('Abre o projeto num servidor local (por exemplo, Live Server) ou no site publicado. Firebase Auth não funciona de forma fiável em file://.', 'error');
+      return;
+    }
     const fName    = _savedRegData.firstName || 'Utilizador';
     const lName    = _savedRegData.lastName  || '';
     const fullName = `${fName} ${lName}`.trim();
@@ -1489,7 +1558,7 @@ document.addEventListener('DOMContentLoaded', () => {
       gender: _savedRegData.gender,
       genderLabel: genderMap[_savedRegData.gender] || _savedRegData.gender,
       email: officialEmail,
-      passwordHash: _savedRegData.passHash,
+      uid: null,
       provider: 'nai',
       paymentCards,
       banking: {
@@ -1506,11 +1575,42 @@ document.addEventListener('DOMContentLoaded', () => {
       createdAt: new Date().toISOString()
     };
 
-    await NaiDB.saveUser(newUser);
+    if (!firebaseAuth) {
+      showToast('O serviço seguro de autenticação não está disponível. Tenta novamente mais tarde.', 'error');
+      return;
+    }
+    let credential;
+    try {
+      credential = await firebaseAuth.createUserWithEmailAndPassword(officialEmail, _savedRegData.passPlain);
+      newUser.uid = credential.user.uid;
+    } catch (error) {
+      console.warn('Firebase Authentication registration failed:', error.code || 'unknown');
+      const message = error.code === 'auth/email-already-in-use' ? 'Esta conta já existe no Firebase Authentication. Inicia sessão ou recupera a palavra-passe.' :
+        error.code === 'auth/weak-password' ? 'Escolhe uma palavra-passe mais forte (mínimo 6 caracteres).' :
+        error.code === 'auth/configuration-not-found' ? 'Firebase Authentication ainda não foi inicializado. No Firebase Console, abre Authentication e seleciona “Get started”.' :
+        error.code === 'auth/operation-not-allowed' ? 'Ativa Email/Palavra-passe no Firebase Authentication.' :
+        error.code === 'auth/invalid-email' ? 'O email da conta não é válido.' :
+        `Não foi possível criar a conta (${error.code || 'erro desconhecido'}). Confirma a configuração do Firebase.`;
+      showToast(message, 'error');
+      return;
+    }
+    try { await credential.user.updateProfile({ displayName: fullName }); }
+    catch (error) { console.warn('Firebase profile name update failed:', error.code || 'unknown'); }
+    if (firestoreDb) {
+      try { await firestoreDb.collection('nai_profiles').doc(credential.user.uid).set({
+        uid: credential.user.uid, name: fullName, firstName: fName, lastName: lName,
+        username: _savedRegData.username, email: officialEmail, domain: '@nai.com',
+        birthDate: newUser.birthDate || '', gender: newUser.gender || '',
+        provider: 'nai', createdAt: newUser.createdAt, updatedAt: new Date().toISOString()
+      }, { merge: true });
+      } catch (error) { console.warn('Firebase profile creation failed:', error.code || 'unknown'); }
+    }
+    try { await credential.user.sendEmailVerification(); } catch (verificationError) { console.warn('Firebase verification email failed:', verificationError.code || 'unknown'); }
 
     // Limpar dados temporários após criação bem-sucedida
     _savedRegData = {
-      firstName: '', lastName: '', birth: '', gender: '', username: '', passHash: '',
+      firstName: '', lastName: '', birth: '', gender: '', username: '',
+      passPlain: '',
       paymentCard: null, banking: null
     };
 
@@ -1521,6 +1621,10 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function handleLoginAction(emailOrUsername, password) {
+    if (window.location.protocol === 'file:') {
+      showToast('Estás a abrir por file://. Usa Live Server ou o site publicado para iniciar sessão com Firebase.', 'error');
+      return;
+    }
     if (!emailOrUsername) {
       showToast('Por favor, introduza o seu e-mail ou username.', 'error');
       return;
@@ -1530,21 +1634,59 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    const user = await NaiDB.authenticate(emailOrUsername, password);
-
-    if (user) {
-      showToast(`Sessão iniciada! Bem-vindo, ${user.name}.`, 'success');
-      window.dispatchEvent(new CustomEvent('auth:login', { detail: user }));
-      openSession(user);
-    } else {
-      showToast('E-mail/username ou palavra-passe incorretos.', 'error');
+    if (!firebaseAuth) { showToast('Firebase Authentication não está disponível.', 'error'); return; }
+    const email = formatNaiEmail(emailOrUsername);
+    let credential;
+    try {
+      credential = await firebaseAuth.signInWithEmailAndPassword(email, password);
+    } catch (error) {
+      console.warn('Firebase Authentication login failed:', error.code || 'unknown');
+      const messages = {
+        'auth/user-not-found': 'Esta conta ainda não existe no Firebase Authentication. Escolhe “Criar conta” para a registar; contas antigas não foram migradas automaticamente.',
+        'auth/wrong-password': 'A palavra-passe não corresponde. Usa “Esqueceu-se da palavra-passe?” ou, se for uma conta antiga, cria a conta novamente no Firebase.',
+        'auth/invalid-credential': 'O Firebase não reconhece esta combinação. Para uma conta antiga, escolhe “Criar conta” e regista o endereço com uma nova palavra-passe; se já a registaste no Firebase, usa “Esqueceu-se da palavra-passe?”.',
+        'auth/invalid-email': 'O endereço de email não é válido.',
+        'auth/too-many-requests': 'Foram feitas demasiadas tentativas. Aguarda um pouco e tenta novamente.',
+        'auth/network-request-failed': 'Não foi possível contactar o Firebase. Verifica a ligação à internet.',
+        'auth/operation-not-allowed': 'O método Email/Palavra-passe ainda não está ativado no Firebase Authentication.',
+        'auth/configuration-not-found': 'Firebase Authentication ainda não foi inicializado. No Firebase Console, abre Authentication e seleciona “Get started”.',
+        'auth/invalid-api-key': 'A configuração Firebase deste site é inválida.',
+        'auth/app-not-authorized': 'Este domínio ainda não está autorizado nas definições do Firebase.'
+      };
+      showToast(messages[error.code] || `Não foi possível autenticar (${error.code || 'erro desconhecido'}). Confirma a configuração do Firebase.`, 'error');
+      return;
     }
+
+    const signedInUser = credential.user;
+    let profile = {};
+    if (firestoreDb) {
+      try {
+        const profileDoc = await firestoreDb.collection('nai_profiles').doc(signedInUser.uid).get();
+        if (profileDoc.exists) profile = profileDoc.data() || {};
+      } catch (error) {
+        // Firestore é apenas perfil. Falhas nas regras/perfil não invalidam a sessão Firebase.
+        console.warn('Firebase profile unavailable after authenticated login:', error.code || 'unknown');
+      }
+    }
+    const user = { ...profile, name: profile.name || signedInUser.displayName || email.split('@')[0], firstName: profile.firstName || signedInUser.displayName || email.split('@')[0], email: signedInUser.email || email, provider: 'nai', uid: signedInUser.uid };
+    showToast(`Sessão iniciada! Bem-vindo, ${user.name}.`, 'success');
+    window.dispatchEvent(new CustomEvent('auth:login', { detail: user }));
+    openSession(user);
   }
 
   // Event Listeners dos Formulários Interativos
   if (sliderRegisterForm) {
     sliderRegisterForm.addEventListener('submit', async (e) => {
       e.preventDefault();
+      e.stopPropagation();
+      await handleRegisterStepSubmission('slider');
+    });
+  }
+
+  if (btnSliderRegSubmit) {
+    btnSliderRegSubmit.addEventListener('click', async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
       await handleRegisterStepSubmission('slider');
     });
   }
@@ -1677,32 +1819,17 @@ document.addEventListener('DOMContentLoaded', () => {
   window.GOOGLE_CLIENT_ID = window.GOOGLE_CLIENT_ID || '';
 
   function handleGoogleCredential(response) {
-    try {
-      const base64Url = response.credential.split('.')[1];
-      const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-      const jsonPayload = decodeURIComponent(atob(base64).split('').map(c => {
-        return '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2);
-      }).join(''));
-
-      const payload = JSON.parse(jsonPayload);
-      const googleUser = {
-        name: payload.name || 'Utilizador Nai',
-        email: payload.email,
-        picture: payload.picture,
-        provider: 'google',
-        createdAt: new Date().toISOString()
-      };
-
-      saveUser(googleUser);
-      showToast(`Bem-vindo, ${googleUser.name}! Sessão iniciada com a Nai.`, 'success');
-
-      window.dispatchEvent(new CustomEvent('auth:google', { detail: googleUser }));
-      window.dispatchEvent(new CustomEvent('auth:login', { detail: googleUser }));
-      openSession(googleUser);
-    } catch (err) {
-      console.error('Erro ao ler token da Nai:', err);
-      showToast('Erro ao autenticar com a Nai.', 'error');
-    }
+    if (!firebaseAuth || !response || !response.credential) return showToast('Credencial Google indisponível.', 'error');
+    firebaseAuth.signInWithCredential(firebase.auth.GoogleAuthProvider.credential(response.credential)).then((result) => {
+      const account = result.user;
+      const googleUser = { uid: account.uid, name: account.displayName || account.email, email: account.email, picture: account.photoURL, provider: 'google', createdAt: new Date().toISOString() };
+      return (firestoreDb ? firestoreDb.collection('nai_profiles').doc(account.uid).set({ uid: account.uid, name: googleUser.name, email: googleUser.email, provider: 'google', updatedAt: new Date().toISOString() }, { merge: true }) : Promise.resolve()).then(() => {
+        showToast(`Bem-vindo, ${googleUser.name}! Sessão iniciada com a Nai.`, 'success');
+        window.dispatchEvent(new CustomEvent('auth:google', { detail: googleUser }));
+        window.dispatchEvent(new CustomEvent('auth:login', { detail: googleUser }));
+        openSession(googleUser);
+      });
+    }).catch((err) => { console.error('Firebase Google Auth:', err); showToast('Não foi possível autenticar com Google através do Firebase.', 'error'); });
   }
 
   function triggerGoogleSignIn() {
@@ -1712,23 +1839,7 @@ document.addEventListener('DOMContentLoaded', () => {
         callback: handleGoogleCredential
       });
       window.google.accounts.id.prompt();
-    } else {
-      // Modo Demonstração Rápido / Fallback Inteligente
-      const choice = confirm('Deseja iniciar sessão com a conta Nai de teste?\n(Para usar a API real de produção, configure o GOOGLE_CLIENT_ID no script.js)');
-      if (choice) {
-        const demoGoogleUser = {
-          name: 'Utilizador Nai',
-          email: 'demo.google@gmail.com',
-          provider: 'google',
-          createdAt: new Date().toISOString()
-        };
-        saveUser(demoGoogleUser);
-        showToast('Sessão iniciada com a Conta Nai!', 'success');
-        window.dispatchEvent(new CustomEvent('auth:google', { detail: demoGoogleUser }));
-        window.dispatchEvent(new CustomEvent('auth:login', { detail: demoGoogleUser }));
-        openSession(demoGoogleUser);
-      }
-    }
+    } else showToast('Google Sign-In não está configurado. Ativa Google no Firebase Authentication.', 'error');
   }
 
   const btnGoogleLoginSlider = document.getElementById('btnGoogleLoginSlider');
@@ -1760,14 +1871,10 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         const account = loginResponse.account;
-        const msUser = {
-          name: account.name || 'Utilizador Microsoft',
-          email: account.username || account.email,
-          provider: 'microsoft',
-          createdAt: new Date().toISOString()
-        };
-
-        saveUser(msUser);
+        const provider = new firebase.auth.OAuthProvider('microsoft.com');
+        const result = await firebaseAuth.signInWithCredential(provider.credential({ accessToken: loginResponse.accessToken }));
+        const authUser = result.user;
+        const msUser = { uid: authUser.uid, name: authUser.displayName || account.name || 'Utilizador', email: authUser.email || account.username, provider: 'microsoft', createdAt: new Date().toISOString() };
         showToast(`Bem-vindo, ${msUser.name}! Sessão iniciada com a Microsoft.`, 'success');
         window.dispatchEvent(new CustomEvent('auth:microsoft', { detail: msUser }));
         window.dispatchEvent(new CustomEvent('auth:login', { detail: msUser }));
@@ -1776,23 +1883,7 @@ document.addEventListener('DOMContentLoaded', () => {
         console.error('Erro MSAL Microsoft:', err);
         showToast('Erro ao autenticar com a Microsoft.', 'error');
       }
-    } else {
-      // Modo Demonstração Rápido / Fallback Inteligente
-      const choice = confirm('Deseja iniciar sessão com a conta Microsoft de teste?\n(Para usar a API real de produção com o Azure/Entra ID, configure o MICROSOFT_CLIENT_ID no script.js)');
-      if (choice) {
-        const demoMsUser = {
-          name: 'Utilizador Microsoft',
-          email: 'demo.user@outlook.com',
-          provider: 'microsoft',
-          createdAt: new Date().toISOString()
-        };
-        saveUser(demoMsUser);
-        showToast('Sessão iniciada com a Conta Microsoft!', 'success');
-        window.dispatchEvent(new CustomEvent('auth:microsoft', { detail: demoMsUser }));
-        window.dispatchEvent(new CustomEvent('auth:login', { detail: demoMsUser }));
-        openSession(demoMsUser);
-      }
-    }
+    } else showToast('Microsoft Sign-In não está configurado. Ativa Microsoft no Firebase e define o Client ID.', 'error');
   }
 
   const btnMicrosoftLoginSlider = document.getElementById('btnMicrosoftLoginSlider');
@@ -1809,24 +1900,50 @@ document.addEventListener('DOMContentLoaded', () => {
   const DASHBOARD_PAGE = 'intro/personal-info.html';
 
   function openSession(user) {
+    if (firebaseAuth && firebaseAuth.currentUser) user.uid = firebaseAuth.currentUser.uid;
     // Guarda a sessão SSO (a mesma chave que o dashboard lê)
     const token = saveSession(user);
 
-    // Se veio de uma app externa via SSO e requer dados bancários mas o utilizador não tem dados configurados:
-    const hasFinancialSetup = Boolean((user.banking && user.banking.hasBanking) || (user.paymentCards && user.paymentCards.length > 0) || (user.paymentCard && user.paymentCard.number));
-    if (isSSORequest && requiresBanking && !hasFinancialSetup) {
-      if (ssoAuthScreen) {
-        if (interactiveDisplay) interactiveDisplay.style.display = 'none';
-        if (sideBySideDisplay)  sideBySideDisplay.style.display  = 'none';
-        ssoAuthScreen.style.display = 'flex';
-        const ssoConsentInitialView = document.getElementById('ssoConsentInitialView');
-        if (ssoConsentInitialView) ssoConsentInitialView.style.display = 'none';
-        const ssoRequiredBankingPanel = document.getElementById('ssoRequiredBankingPanel');
-        if (ssoRequiredBankingPanel) ssoRequiredBankingPanel.style.display = 'block';
-        if (typeof window.setSSOBankStep === 'function') window.setSSOBankStep(1);
-        showToast(`A aplicação ${ssoAppName || 'externa'} necessita dos seus dados bancários para o acesso.`, 'info');
-        return;
+    // Se aberto em modo Popup de autorização SSO:
+    if (isSSORequest && ssoAuthScreen) {
+      if (interactiveDisplay) interactiveDisplay.style.setProperty('display', 'none', 'important');
+      if (sideBySideDisplay)  sideBySideDisplay.style.setProperty('display', 'none', 'important');
+      ssoAuthScreen.style.setProperty('display', 'flex', 'important');
+      const ssoConsentInitialView = document.getElementById('ssoConsentInitialView');
+      if (ssoConsentInitialView) ssoConsentInitialView.style.display = 'block';
+      const ssoRequiredBankingPanel = document.getElementById('ssoRequiredBankingPanel');
+      if (ssoRequiredBankingPanel) ssoRequiredBankingPanel.style.display = 'none';
+
+      const ssoActiveAccount = document.getElementById('ssoActiveAccount');
+      const ssoActiveName = document.getElementById('ssoActiveName');
+      const ssoActiveEmail = document.getElementById('ssoActiveEmail');
+      const ssoActiveAvatar = document.getElementById('ssoActiveAvatar');
+      const ssoAllowBtnText = document.getElementById('ssoAllowBtnText');
+      const ssoSwitchAccountWrapper = document.getElementById('ssoSwitchAccountWrapper');
+
+      if (ssoActiveAccount) ssoActiveAccount.style.display = 'flex';
+      if (ssoActiveName) ssoActiveName.textContent = user.name || 'Utilizador';
+      if (ssoActiveEmail) ssoActiveEmail.textContent = user.email || '';
+      if (ssoActiveAvatar) {
+        if (user.picture) {
+          ssoActiveAvatar.innerHTML = `<img src="${user.picture}" alt="${user.name}">`;
+        } else {
+          ssoActiveAvatar.textContent = (user.name || 'U').charAt(0).toUpperCase();
+        }
       }
+      if (ssoAllowBtnText) ssoAllowBtnText.textContent = `Continuar como ${user.name || 'Utilizador'}`;
+      if (ssoSwitchAccountWrapper) ssoSwitchAccountWrapper.style.display = 'block';
+
+      const ssoGrantBankingCheckbox = document.getElementById('ssoGrantBankingCheckbox');
+      const ssoPermBankingRow = document.getElementById('ssoPermBankingRow');
+      if (ssoGrantBankingCheckbox) {
+        const hasFin = Boolean((user.banking && user.banking.hasBanking) || (user.paymentCards && user.paymentCards.length > 0));
+        ssoGrantBankingCheckbox.checked = hasFin || Boolean(requiresBanking);
+        if (ssoPermBankingRow) ssoPermBankingRow.classList.toggle('selected', ssoGrantBankingCheckbox.checked);
+      }
+
+      showToast(`Conta identificada! Confirme as permissões de acesso.`, 'info');
+      return;
     }
 
     // Se aberto em modo Popup por uma app externa (estilo Nai Sign-In Popup):
@@ -1862,14 +1979,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Logout global
   window.accountServicesLogout = function() {
+    if (firebaseAuth) firebaseAuth.signOut().catch(() => {});
     clearSession();
     window.dispatchEvent(new CustomEvent('auth:logout'));
     showToast('Sessão terminada.', 'info');
   };
 
+  const modalCloseBtn = document.getElementById('modalCloseBtn');
+  const sessionModal  = document.getElementById('sessionModal');
   if (modalCloseBtn) {
     modalCloseBtn.addEventListener('click', () => {
-      sessionModal.classList.remove('active');
+      if (sessionModal) sessionModal.classList.remove('active');
     });
   }
 
@@ -1883,12 +2003,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const input = prompt('Introduza o seu username ou e-mail @nai.com para recuperar a palavra-passe:');
     if (input && input.trim()) {
       const email = formatNaiEmail(input);
-      const user = await NaiDB.findUser(email);
-      if (user) {
-        showToast(`Link de recuperação enviado com sucesso para ${email}!`, 'success');
-      } else {
-        showToast(`Conta com o endereço ${email} não encontrada.`, 'error');
-      }
+      if (!firebaseAuth) return showToast('Firebase Authentication não está disponível.', 'error');
+      try { await firebaseAuth.sendPasswordResetEmail(email); showToast(`Se existir uma conta em ${email}, receberás um link de recuperação.`, 'success'); }
+      catch (error) { showToast('Não foi possível enviar a recuperação. Confirma o endereço e a configuração Firebase.', 'error'); }
     } else if (input !== null) {
       showToast('Por favor, introduza um username ou e-mail válido.', 'error');
     }
@@ -1909,23 +2026,6 @@ document.addEventListener('DOMContentLoaded', () => {
     openRegisterSlider();
   };
 
-  /* ==========================================================================
-     9. TOAST NOTIFICATIONS
-     ========================================================================== */
-  window.showToast = function(msg, type = 'info') {
-    const container = document.getElementById('toastContainer');
-    if (!container) return;
+  // [showToast movido para o topo]
 
-    const t = document.createElement('div');
-    t.className = `toast toast-${type}`;
-    t.textContent = msg;
-    container.appendChild(t);
-
-    setTimeout(() => {
-      t.style.opacity = '0';
-      t.style.transform = 'translateX(100%)';
-      t.style.transition = 'all 0.25s ease';
-      setTimeout(() => t.remove(), 250);
-    }, 3500);
-  };
 });

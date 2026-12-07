@@ -1,0 +1,48 @@
+0<!doctype html>
+<html lang="pt">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plano e equipas | Nai</title>
+  <style>
+    :root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#08111f;color:#e8eef8}*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 10% 0,#17345b 0,transparent 42%),#08111f}.wrap{width:min(920px,calc(100% - 32px));margin:48px auto}.top,.card{border:1px solid #25354b;background:#101d2dcc;border-radius:20px;padding:24px;margin-bottom:16px;box-shadow:0 20px 60px #0003}.top{display:flex;align-items:center;justify-content:space-between;gap:12px}.top h1{font-size:clamp(24px,4vw,36px);margin:0}.muted{color:#aab8ca}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}.card h2{margin:0 0 8px;font-size:20px}label{display:block;font-weight:650;margin:14px 0 6px}input{width:100%;border:1px solid #3b506b;border-radius:10px;background:#091421;color:white;padding:12px;font:inherit}button,.button{border:0;border-radius:10px;padding:12px 16px;font:700 15px system-ui;cursor:pointer;background:#79aaff;color:#08111f;text-decoration:none;display:inline-flex;justify-content:center;align-items:center;margin-top:12px}button.secondary{background:#263951;color:#e8eef8}.row{display:flex;gap:10px;flex-wrap:wrap}.notice{padding:12px;border-radius:10px;background:#17283b;margin:10px 0}.notice.error{background:#49272c;color:#ffd9dc}.notice.success{background:#143b32;color:#d4ffed}ul{padding-left:22px}.hidden{display:none!important}#status{min-height:24px}code{overflow-wrap:anywhere}a{color:#9fc4ff}
+  </style>
+  <script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-auth-compat.js"></script>
+  <script>
+    window.FIREBASE_CONFIG={apiKey:"AIzaSyAQgoPkEJtuCn6uWXYTQzD4B8mTRS9cdAk",authDomain:"account-services-3e9da.firebaseapp.com",projectId:"account-services-3e9da",storageBucket:"account-services-3e9da.firebasestorage.app",messagingSenderId:"1036286140913",appId:"1:1036286140913:web:bd130db8f542a60f81a450"};
+    if(!firebase.apps.length)firebase.initializeApp(window.FIREBASE_CONFIG);
+  </script>
+</head>
+<body>
+  <main class="wrap">
+    <header class="top"><div><p class="muted">NAI · CONTA</p><h1>Plano Premium e equipas</h1></div><a href="intro/index.html">Voltar à conta</a></header>
+    <div id="status" class="notice">A verificar sessão…</div>
+    <section id="signedOut" class="card hidden"><h2>Inicia sessão para continuar</h2><p class="muted">Os pagamentos e convites ficam associados à tua identidade Firebase.</p><a class="button" href="auth.html">Iniciar sessão</a></section>
+    <div id="app" class="hidden">
+      <section class="card"><h2>O teu plano</h2><p id="planText" class="muted">A carregar…</p><div id="upgradeBox"><p>O Premium permite criar uma equipa até ao limite definido pelo servidor e convidar trabalhadores.</p><label for="domain">Domínio personalizado (opcional)</label><input id="domain" placeholder="empresa.pt" autocomplete="url"><button id="checkout">Continuar para Stripe</button></div><p id="ownerNote" class="muted hidden">A conta owner tem acesso administrativo atribuído no servidor.</p></section>
+      <div class="grid"><section class="card"><h2>Criar equipa</h2><p class="muted">O servidor confirma o plano e o limite antes de criar a equipa.</p><label for="teamName">Nome da equipa</label><input id="teamName" maxlength="80" placeholder="Equipa de produto"><button id="createTeam">Criar equipa</button></section>
+      <section class="card"><h2>Convidar trabalhador</h2><label for="teamSelect">Equipa</label><select id="teamSelect" style="width:100%;padding:12px;border-radius:10px;background:#091421;color:white;border:1px solid #3b506b"></select><label for="inviteEmail">Email de trabalho</label><input id="inviteEmail" type="email" placeholder="nome@empresa.pt"><button id="invite">Criar convite</button><div id="inviteResult"></div></section></div>
+      <section class="card"><h2>As tuas equipas</h2><div id="teamsList" class="muted">Ainda não há equipas.</div></section>
+      <section id="acceptBox" class="card hidden"><h2>Aceitar convite</h2><p id="inviteDescription" class="muted">Confirma que estás autenticado com o email convidado.</p><button id="acceptInvite">Aceitar convite</button></section>
+    </div>
+  </main>
+  <script>
+  (function(){
+    'use strict';
+    // Define ACCOUNT_SERVICES_API_BASE na publicação, ex.: https://nome.workers.dev
+    var API=(window.ACCOUNT_SERVICES_API_BASE||'https://account-services-mail-admin.nai-account-services.workers.dev').replace(/\/$/,'');
+    var status=document.getElementById('status'), app=document.getElementById('app'), signedOut=document.getElementById('signedOut'), currentUser=null, teams=[];
+    function say(text,type){status.textContent=text;status.className='notice'+(type?' '+type:'');}
+    async function call(path,method,payload){if(API.includes('CONFIGURE-WORKER'))throw Error('O endpoint do Worker ainda não foi configurado.');var token=await currentUser.getIdToken(true);var response=await fetch(API+path,{method:method||'GET',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:payload?JSON.stringify(payload):undefined});var data=await response.json();if(!response.ok)throw Error(data.error||'Pedido recusado pelo servidor.');return data;}
+    function fail(error){say(error.message||'Ocorreu um erro.','error');}
+    async function refresh(){var result=await call('/api/me');var ent=result.entitlement;document.getElementById('planText').textContent=ent.plan==='premium'?'Premium ativo · Equipas: '+ent.teamLimit+' · lugares por equipa: '+ent.teamSeats:'Plano gratuito · equipas: '+ent.teamLimit;document.getElementById('upgradeBox').classList.toggle('hidden',ent.plan==='premium'||ent.source==='owner');document.getElementById('ownerNote').classList.toggle('hidden',ent.source!=='owner');var listing=await call('/api/teams');teams=listing.teams||[];var select=document.getElementById('teamSelect');select.replaceChildren();teams.forEach(function(team){var option=document.createElement('option');option.value=team.id;option.textContent=team.name;select.appendChild(option);});document.getElementById('teamsList').textContent=teams.length?teams.map(function(t){return t.name+' · '+t.member_count+'/'+t.seat_limit+' lugares';}).join(' | '):'Ainda não há equipas.';}
+    firebase.auth().onAuthStateChanged(async function(user){currentUser=user;if(!user){app.classList.add('hidden');signedOut.classList.remove('hidden');say('Sessão necessária.');return;}signedOut.classList.add('hidden');app.classList.remove('hidden');try{await refresh();say('Sessão autenticada como '+user.email+'.','success');}catch(e){fail(e);}});
+    document.getElementById('checkout').onclick=async function(){try{var result=await call('/api/checkout','POST',{requestedDomain:document.getElementById('domain').value.trim()});location.href=result.url;}catch(e){fail(e);}};
+    document.getElementById('createTeam').onclick=async function(){try{var result=await call('/api/teams','POST',{name:document.getElementById('teamName').value});say('Equipa criada: '+result.team.name,'success');await refresh();}catch(e){fail(e);}};
+    document.getElementById('invite').onclick=async function(){try{var id=document.getElementById('teamSelect').value;if(!id)throw Error('Cria primeiro uma equipa.');var result=await call('/api/teams/'+encodeURIComponent(id)+'/invites','POST',{email:document.getElementById('inviteEmail').value});var box=document.getElementById('inviteResult');box.replaceChildren();var a=document.createElement('a');a.href=result.inviteUrl;a.textContent='Copiar/abrir convite para '+result.email;a.target='_blank';a.rel='noopener';box.appendChild(a);say('Convite criado; expira em 7 dias. Envia este link ao trabalhador.','success');}catch(e){fail(e);}};
+    var invitation=new URLSearchParams(location.search).get('invite');if(invitation){document.getElementById('acceptBox').classList.remove('hidden');document.getElementById('acceptInvite').onclick=async function(){try{await call('/api/teams/join','POST',{token:invitation});history.replaceState(null,'',location.pathname);document.getElementById('acceptBox').classList.add('hidden');say('Convite aceite.','success');await refresh();}catch(e){fail(e);}};}
+  })();
+  </script>
+</body>
+</html>

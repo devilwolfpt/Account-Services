@@ -36,16 +36,51 @@
 
   function signOut() {
     try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
+    try {
+      if (typeof firebase !== 'undefined' && firebase.auth) {
+        firebase.auth().signOut().finally(function () { window.location.href = LOGIN_PAGE; });
+        return;
+      }
+    } catch (e) {}
     window.location.href = LOGIN_PAGE;
   }
 
-  var user = getSession();
-
-  // Sem conta aberta não há dashboard.
-  if (!user) {
+  var user = null;
+  var accountEntitlement = null;
+  // Substituir pelo URL real workers.dev quando o Worker for publicado.
+  var ACCOUNT_API_BASE = 'https://account-services-mail-admin.nai-account-services.workers.dev';
+  if (typeof firebase === 'undefined' || !firebase.apps || !firebase.apps.length || typeof firebase.auth !== 'function') {
     window.location.replace(LOGIN_PAGE);
     return;
   }
+  firebase.auth().onAuthStateChanged(async function (firebaseUser) {
+    var cachedSession = getSession();
+    if (!firebaseUser || !cachedSession || cachedSession.uid !== firebaseUser.uid) {
+      try { localStorage.removeItem(SESSION_KEY); } catch (e) {}
+      window.location.replace(LOGIN_PAGE);
+      return;
+    }
+    user = Object.assign({}, cachedSession, { uid: firebaseUser.uid, email: firebaseUser.email || cachedSession.email, name: firebaseUser.displayName || cachedSession.name });
+    accountEntitlement = null;
+    if (!ACCOUNT_API_BASE.includes('CONFIGURE-WORKER')) {
+      try {
+        var idToken = await firebaseUser.getIdToken();
+        var entitlementResponse = await fetch(ACCOUNT_API_BASE.replace(/\/$/, '') + '/api/me', {
+          headers: { Authorization: 'Bearer ' + idToken }
+        });
+        if (entitlementResponse.ok) {
+          var entitlementData = await entitlementResponse.json();
+          accountEntitlement = entitlementData.entitlement || null;
+        }
+      } catch (entitlementError) {
+        console.warn('Não foi possível carregar o plano da conta:', entitlementError.message || entitlementError);
+      }
+    }
+    document.documentElement.style.visibility = 'visible';
+    initializeDashboard();
+  });
+
+  function initializeDashboard() {
 
   /* ------------------------------------------------------------------
      UI DA CONTA
@@ -129,17 +164,13 @@
         localStorage.setItem(SESSION_KEY, btoa(unescape(encodeURIComponent(JSON.stringify(newSess)))));
       }
 
-      // Sincronização em nuvem segura via Firestore se disponível
-      if (typeof firebase !== 'undefined' && firebase.apps && firebase.apps.length > 0) {
+      // O perfil pode ser sincronizado por UID; nunca guardar plano/premium no cliente.
+      if (typeof firebase !== 'undefined' && firebase.apps && firebase.apps.length > 0 && firebase.auth().currentUser) {
         try {
           var db = firebase.firestore();
-          var docId = (updatedObj.email || '').toLowerCase().replace(/[^a-z0-9_]/g, '_');
-          if (docId) {
-            db.collection('nai_accounts').doc(docId).set(updatedObj, { merge: true });
-          }
-        } catch (fErr) {
-          console.warn('Dashboard: sincronização Firestore:', fErr);
-        }
+          var safeProfile = { uid: firebase.auth().currentUser.uid, name: updatedObj.name || '', email: firebase.auth().currentUser.email || '', updatedAt: new Date().toISOString() };
+          db.collection('nai_profiles').doc(firebase.auth().currentUser.uid).set(safeProfile, { merge: true });
+        } catch (fErr) { console.warn('Dashboard: sincronização Firestore:', fErr); }
       }
     } catch (e) {
       console.error('Erro ao guardar dados no Dashboard:', e);
@@ -1566,6 +1597,26 @@
       headerAccount.addEventListener('click', function (e) { e.preventDefault(); });
     }
 
+    if (accountEntitlement && accountEntitlement.plan === 'premium' && accountEntitlement.status === 'active') {
+      if (!document.getElementById('asPremiumManagementTab') && headerAccount && headerAccount.parentNode) {
+        var style = document.createElement('style');
+        style.textContent = '.as-premium-management-tab{display:inline-flex;align-items:center;gap:7px;margin-right:12px;padding:8px 13px;border:1px solid #e4bd5b;border-radius:999px;background:linear-gradient(135deg,#fff3bd,#f5d875);color:#322400!important;font:700 13px/1.2 Roboto,Arial,sans-serif;text-decoration:none;white-space:nowrap;box-shadow:0 2px 10px rgba(170,127,23,.18)}.as-premium-management-tab:hover{filter:brightness(1.04)}.as-premium-badge{display:inline-flex;vertical-align:middle;margin-left:8px;padding:3px 7px;border-radius:999px;background:#f5dc8c;color:#3a2a00;font:700 10px/1.2 Roboto,Arial,sans-serif;letter-spacing:.04em}.as-header-account{flex-wrap:wrap}@media(max-width:600px){.as-premium-management-tab{padding:8px;font-size:12px;margin-right:6px}.as-premium-badge{margin-left:4px}}';
+        document.head.appendChild(style);
+        var managementTab = document.createElement('a');
+        managementTab.id = 'asPremiumManagementTab';
+        managementTab.className = 'as-premium-management-tab';
+        managementTab.href = '../team.html';
+        managementTab.textContent = '✦ Gestão Premium';
+        managementTab.setAttribute('aria-label', 'Abrir gestão e configurações Premium');
+        headerAccount.parentNode.insertBefore(managementTab, headerAccount);
+        var badge = document.createElement('span');
+        badge.className = 'as-premium-badge';
+        badge.textContent = 'PREMIUM';
+        headerAccount.appendChild(badge);
+        document.body.classList.add('as-account-premium');
+      }
+    }
+
     /* 2. Botão principal: fica "Terminar sessão" */
     var mainButton = document.querySelector('div.UywwFc-LgbsSe');
     if (mainButton) {
@@ -1944,5 +1995,6 @@
     document.addEventListener('DOMContentLoaded', applyAccountToPage);
   } else {
     applyAccountToPage();
+  }
   }
 })();
