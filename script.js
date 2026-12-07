@@ -301,6 +301,17 @@ document.addEventListener('DOMContentLoaded', () => {
   const ssoAppLogo   = ssoParams.get('app_logo') || '';
   const isPopupMode  = Boolean(window.opener || ssoParams.get('sso_mode') === 'popup');
   const isSSORequest = Boolean(ssoRedirectTo || isPopupMode);
+  // Destino interno opcional depois do login (ex.: regressar a um convite de equipa).
+  const postLoginNext = (() => {
+    const raw = ssoParams.get('next') || '';
+    if (!raw) return '';
+    try {
+      const target = new URL(raw, window.location.href);
+      return target.origin === window.location.origin ? target.href : '';
+    } catch (_) {
+      return '';
+    }
+  })();
   const rawScopes = ssoParams.get('scopes') || ssoParams.get('scope') || 'profile,email';
   const requestedScopes = rawScopes.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
   const requiresBanking = requestedScopes.some(s => s === 'banking' || s === 'financial' || s === 'financial_banking');
@@ -1966,6 +1977,15 @@ document.addEventListener('DOMContentLoaded', () => {
     if (ssoRedirectTo) {
       showToast(`Sessão iniciada! A redirecionar para ${ssoAppName || 'a aplicação'}...`, 'success');
       setTimeout(() => redirectToApp(ssoRedirectTo, token, user), 1000);
+      return;
+    }
+
+    // Regresso a um fluxo interno (ex.: aceitar um convite de equipa)
+    if (postLoginNext) {
+      showToast(`Sessão iniciada como ${user.name || user.email || 'a sua conta'} — a regressar ao convite…`, 'success');
+      setTimeout(() => {
+        window.location.href = postLoginNext;
+      }, 900);
       return;
     }
 

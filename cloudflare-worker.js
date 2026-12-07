@@ -290,24 +290,36 @@ async function handleTeams(request, path, claims, env, origin) {
   }
   const joinMatch = path.match(/^\/api\/teams\/join$/);
   if (joinMatch && method === 'POST') {
-    if (claims.email_verified !== true) return jsonResponse({ error: 'Verifica o teu email antes de aceitar o convite.' }, 403, origin);
     const data = await request.json();
     const digest = await tokenHash(String(data.token || ''));
+    const email = String(claims.email || '').toLowerCase();
     const invite = await env.DB.prepare(`SELECT id, team_id, email, expires_at, joined_at FROM team_invites WHERE token_hash=?1`).bind(digest).first();
-    if (!invite || invite.joined_at || invite.expires_at <= Date.now() || invite.email !== String(claims.email || '').toLowerCase()) {
-      return jsonResponse({ error: 'Este convite expirou ou pertence a outro endereço.' }, 400, origin);
+    if (!invite || invite.joined_at || invite.expires_at <= Date.now()) {
+      return jsonResponse({ error: 'Este convite expirou ou já foi utilizado. Pede um novo convite.' }, 400, origin);
+    }
+    if (invite.email !== email) {
+      return jsonResponse({ error: 'Este convite pertence a outro endereço. Inicia sessão com o email convidado.' }, 403, origin);
     }
     const team = await env.DB.prepare('SELECT name, seat_limit FROM teams WHERE id=?1').bind(invite.team_id).first();
     if (!team) return jsonResponse({ error: 'A equipa já não existe.' }, 404, origin);
+    const existing = await env.DB.prepare('SELECT 1 AS found FROM team_members WHERE team_id=?1 AND user_id=?2')
+      .bind(invite.team_id, claims.sub).first();
+    if (existing) {
+      await env.DB.prepare('UPDATE team_invites SET joined_at=?2, joined_by=?3 WHERE id=?1 AND joined_at IS NULL')
+        .bind(invite.id, Date.now(), claims.sub).run();
+      return jsonResponse({ joined: true, teamName: team.name, alreadyMember: true }, 200, origin);
+    }
     const joinedAt = Date.now();
     const joinResults = await env.DB.batch([
       env.DB.prepare(`INSERT OR IGNORE INTO team_members (team_id, user_id, email, role, joined_at)
         SELECT ?1, ?2, ?3, 'member', ?4 WHERE
           (SELECT COUNT(*) FROM team_members WHERE team_id=?1) < (SELECT seat_limit FROM teams WHERE id=?1)`)
-        .bind(invite.team_id, claims.sub, String(claims.email).toLowerCase(), joinedAt),
-      env.DB.prepare('UPDATE team_invites SET joined_at=?2, joined_by=?3 WHERE id=?1 AND joined_at IS NULL').bind(invite.id, joinedAt, claims.sub)
+        .bind(invite.team_id, claims.sub, email, joinedAt),
+      env.DB.prepare(`UPDATE team_invites SET joined_at=?2, joined_by=?3 WHERE id=?1 AND joined_at IS NULL
+        AND EXISTS (SELECT 1 FROM team_members WHERE team_id=?4 AND user_id=?5)`)
+        .bind(invite.id, joinedAt, claims.sub, invite.team_id, claims.sub)
     ]);
-    if (!joinResults[0]?.meta?.changes) return jsonResponse({ error: 'A equipa já não tem lugares disponíveis.' }, 403, origin);
+    if (!joinResults[0]?.meta?.changes) return jsonResponse({ error: 'A equipa já não tem lugares disponíveis. Pede ao proprietário para libertar um lugar.' }, 403, origin);
     return jsonResponse({ joined: true, teamName: team.name }, 200, origin);
   }
   return jsonResponse({ error: 'Rota de equipa não encontrada.' }, 404, origin);
@@ -342,8 +354,9 @@ export default {
       const idToken = bearer.startsWith('Bearer ') ? bearer.slice(7) : '';
       if (!idToken) return jsonResponse({ error: 'Sessão necessária.' }, 401, allowedOrigin);
       const claims = await verifyFirebaseToken(idToken, env.FIREBASE_PROJECT_ID);
-      const needsVerifiedEmail = url.pathname === '/api/checkout' || url.pathname === '/api/create' ||
-        (url.pathname.startsWith('/api/teams') && request.method === 'POST');
+      const isInviteAcceptance = url.pathname === '/api/teams/join' && request.method === 'POST';
+      const needsVerifiedEmail = !isInviteAcceptance && (url.pathname === '/api/checkout' || url.pathname === '/api/create' ||
+        (url.pathname.startsWith('/api/teams') && request.method === 'POST'));
       if (needsVerifiedEmail && claims.email_verified !== true && !isOwner(claims, env)) {
         return jsonResponse({ error: 'Verifica o teu email antes de usar pagamentos ou equipas.' }, 403, allowedOrigin);
       }
