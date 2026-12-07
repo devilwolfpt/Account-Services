@@ -302,9 +302,12 @@ async function handleTeams(request, path, claims, env, origin) {
     }
     const team = await env.DB.prepare('SELECT name, seat_limit FROM teams WHERE id=?1').bind(invite.team_id).first();
     if (!team) return jsonResponse({ error: 'A equipa já não existe.' }, 404, origin);
-    const existing = await env.DB.prepare('SELECT 1 AS found FROM team_members WHERE team_id=?1 AND user_id=?2')
-      .bind(invite.team_id, claims.sub).first();
+    const existing = await env.DB.prepare('SELECT user_id FROM team_members WHERE team_id=?1 AND (user_id=?2 OR email=?3) LIMIT 1')
+      .bind(invite.team_id, claims.sub, email).first();
     if (existing) {
+      if (existing.user_id !== claims.sub) {
+        return jsonResponse({ error: 'Este endereço já pertence à equipa com outra conta. Inicia sessão com a conta original.' }, 409, origin);
+      }
       await env.DB.prepare('UPDATE team_invites SET joined_at=?2, joined_by=?3 WHERE id=?1 AND joined_at IS NULL')
         .bind(invite.id, Date.now(), claims.sub).run();
       return jsonResponse({ joined: true, teamName: team.name, alreadyMember: true }, 200, origin);
