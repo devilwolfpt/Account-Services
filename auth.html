@@ -1535,6 +1535,28 @@
       measurementId: "G-5T644B07YF"
     };
   </script>
+  <dialog id="locationOnboarding" class="location-onboarding">
+    <form method="dialog" id="locationOnboardingForm">
+      <p class="location-onboarding-kicker">PERSONALIZAR A CONTA</p>
+      <h2>Onde costumas estar?</h2>
+      <p>Estas respostas ajudam a adaptar a tua experiência. Podes alterá-las mais tarde em Localização.</p>
+      <label>Local habitual
+        <select name="place" required><option value="">Escolhe uma opção</option><option>Empresa</option><option>Escola</option><option>Em casa</option><option>Na Rua</option></select>
+      </label>
+      <label>Função ou tipo de utilização<input name="worker" placeholder="Ex.: estudante, professor, trabalhador"></label>
+      <div class="location-onboarding-grid">
+        <label>País<input name="country" autocomplete="country-name" placeholder="Portugal"></label>
+        <label>Região<input name="region" autocomplete="address-level1" placeholder="Lisboa"></label>
+        <label>Empresa ou escola<input name="organization" placeholder="Nome da organização"></label>
+        <label>Rua e número<input name="street" autocomplete="street-address" placeholder="Opcional"></label>
+        <label>Destino frequente<input name="destination" placeholder="Ex.: Sala 204"></label>
+        <label>Andar<input name="floor" placeholder="Ex.: 2.º"></label>
+        <label>Dia habitual<select name="day"><option value="">Opcional</option><option>Segunda-feira</option><option>Terça-feira</option><option>Quarta-feira</option><option>Quinta-feira</option><option>Sexta-feira</option><option>Sábado</option><option>Domingo</option></select></label>
+        <label>Hora habitual<input name="time" type="time"></label>
+      </div>
+      <div class="location-onboarding-actions"><button type="button" id="locationOnboardingCancel">Voltar</button><button type="submit">Criar conta</button></div>
+    </form>
+  </dialog>
   <script src="script.js?v=20261207_invite_next"></script>
 </body>
 </html>

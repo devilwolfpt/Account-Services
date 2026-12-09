@@ -1558,3 +1558,17 @@ input[id$="Phone"] {
     display: flex;
   }
 }
+/* Personalização inicial da conta: preferências de localização */
+.location-onboarding { width:min(620px, calc(100vw - 28px)); max-height:calc(100vh - 28px); padding:0; border:1px solid rgba(77,205,225,.3); border-radius:20px; color:#eaf5ff; background:#101a2d; box-shadow:0 28px 90px rgba(0,0,0,.62); }
+.location-onboarding::backdrop { background:rgba(2,8,18,.74); backdrop-filter:blur(5px); }
+.location-onboarding form { padding:26px; }
+.location-onboarding-kicker { margin:0 0 7px; color:#65ddd9; font-size:10px; font-weight:800; letter-spacing:.14em; }
+.location-onboarding h2 { margin:0 0 7px; font-size:24px; }
+.location-onboarding form > p:not(.location-onboarding-kicker) { margin:0 0 19px; color:#aabbd2; line-height:1.5; }
+.location-onboarding label { display:grid; gap:6px; margin:0 0 12px; color:#d5e4f6; font-size:12px; font-weight:700; }
+.location-onboarding input,.location-onboarding select { width:100%; min-height:42px; box-sizing:border-box; padding:9px 11px; border:1px solid rgba(151,180,220,.22); border-radius:9px; color:#f1f7ff; background:#0b1425; font:inherit; font-weight:400; }
+.location-onboarding-grid { display:grid; grid-template-columns:1fr 1fr; gap:0 12px; }
+.location-onboarding-actions { display:flex; justify-content:flex-end; gap:9px; margin-top:8px; }
+.location-onboarding-actions button { min-height:42px; padding:0 17px; border:1px solid rgba(114,173,239,.32); border-radius:9px; color:#dcecff; background:#172944; font-weight:700; cursor:pointer; }
+.location-onboarding-actions button[type="submit"] { border-color:#38c9c4; color:#061b24; background:linear-gradient(120deg,#5de2d1,#6caeff); }
+@media(max-width:520px) { .location-onboarding form { padding:20px; }.location-onboarding-grid { grid-template-columns:1fr; gap:0; } }

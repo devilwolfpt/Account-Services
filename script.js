@@ -852,7 +852,8 @@ document.addEventListener('DOMContentLoaded', () => {
     bankName: '',
     iban: '',
     balance: 0,
-    hasBanking: false
+    hasBanking: false,
+    locationProfile: null
   };
 
   /* ==========================================================================
@@ -1336,8 +1337,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
       _savedRegData.passPlain = pass;
       // Criar a conta não deve depender de recolher cartões ou dados bancários.
-      showToast('A criar a tua conta segura…', 'info');
-      await finalizeAccountCreation(mode);
+      const locationDialog = document.getElementById('locationOnboarding');
+      if (locationDialog && !locationDialog.open) {
+        pendingLocationRegistrationMode = mode;
+        locationDialog.showModal();
+      } else await finalizeAccountCreation(mode);
       return;
     }
 
@@ -1568,6 +1572,7 @@ document.addEventListener('DOMContentLoaded', () => {
       birthDate: _savedRegData.birth,
       gender: _savedRegData.gender,
       genderLabel: genderMap[_savedRegData.gender] || _savedRegData.gender,
+      locationProfile: _savedRegData.locationProfile || null,
       email: officialEmail,
       uid: null,
       provider: 'nai',
@@ -1612,11 +1617,16 @@ document.addEventListener('DOMContentLoaded', () => {
         uid: credential.user.uid, name: fullName, firstName: fName, lastName: lName,
         username: _savedRegData.username, email: officialEmail, domain: '@nai.com',
         birthDate: newUser.birthDate || '', gender: newUser.gender || '',
+        locationProfile: newUser.locationProfile || null,
         provider: 'nai', createdAt: newUser.createdAt, updatedAt: new Date().toISOString()
       }, { merge: true });
       } catch (error) { console.warn('Firebase profile creation failed:', error.code || 'unknown'); }
     }
     try { await credential.user.sendEmailVerification(); } catch (verificationError) { console.warn('Firebase verification email failed:', verificationError.code || 'unknown'); }
+    if (_savedRegData.locationProfile) {
+      try { localStorage.setItem(`nai.locationDraft.${credential.user.uid}`, JSON.stringify(_savedRegData.locationProfile)); }
+      catch (error) { console.warn('Location preferences could not be cached locally:', error); }
+    }
 
     // Limpar dados temporários após criação bem-sucedida
     _savedRegData = {
@@ -1630,6 +1640,32 @@ document.addEventListener('DOMContentLoaded', () => {
     window.dispatchEvent(new CustomEvent('auth:register', { detail: newUser }));
     openSession(newUser);
   }
+
+  const locationOnboarding = document.getElementById('locationOnboarding');
+  let pendingLocationRegistrationMode = 'slider';
+  const locationOnboardingForm = document.getElementById('locationOnboardingForm');
+  if (locationOnboardingForm) locationOnboardingForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const formData = new FormData(locationOnboardingForm);
+    const place = String(formData.get('place') || '').trim();
+    if (!place) { locationOnboardingForm.elements.place.focus(); return; }
+    _savedRegData.locationProfile = {
+      place,
+      worker: String(formData.get('worker') || '').trim(),
+      country: String(formData.get('country') || '').trim(),
+      region: String(formData.get('region') || '').trim(),
+      organization: String(formData.get('organization') || '').trim(),
+      street: String(formData.get('street') || '').trim(),
+      destination: String(formData.get('destination') || '').trim(),
+      floor: String(formData.get('floor') || '').trim(),
+      timetable: formData.get('day') || formData.get('time') ? [{ day: String(formData.get('day') || ''), time: String(formData.get('time') || ''), destination: String(formData.get('destination') || '').trim(), floor: String(formData.get('floor') || '').trim() }] : []
+    };
+    if (locationOnboarding) locationOnboarding.close();
+    showToast('A criar a tua conta segura…', 'info');
+    await finalizeAccountCreation(pendingLocationRegistrationMode);
+  });
+  const locationOnboardingCancel = document.getElementById('locationOnboardingCancel');
+  if (locationOnboardingCancel) locationOnboardingCancel.addEventListener('click', () => locationOnboarding.close());
 
   async function handleLoginAction(emailOrUsername, password) {
     if (window.location.protocol === 'file:') {
